@@ -69,10 +69,6 @@ public class StudyStopwatchService extends Service {
             .putLong(KEY_START_TIME, startTime)
             .putLong(KEY_START_ELAPSED_REALTIME, startElapsedRealtime)
             .putLong(KEY_ELAPSED_SECONDS, Math.max(0, elapsedSeconds))
-            .remove(KEY_LAST_SESSION_ID)
-            .remove(KEY_LAST_SESSION_START)
-            .remove(KEY_LAST_SESSION_END)
-            .remove(KEY_LAST_SESSION_DURATION)
             .apply();
 
         startForegroundNotification(startElapsedRealtime);
@@ -211,6 +207,13 @@ public class StudyStopwatchService extends Service {
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(channel);
+    }
+
+    static boolean acknowledge(Context context, String sessionId) {
+        android.content.SharedPreferences preferences = getPreferences(context);
+        if (sessionId == null || !sessionId.equals(preferences.getString(KEY_LAST_SESSION_ID, null))) return true;
+        return preferences.edit().remove(KEY_LAST_SESSION_ID).remove(KEY_LAST_SESSION_START)
+            .remove(KEY_LAST_SESSION_END).remove(KEY_LAST_SESSION_DURATION).commit();
     }
 
     static JSObject readState(Context context) {

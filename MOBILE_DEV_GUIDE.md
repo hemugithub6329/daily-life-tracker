@@ -13,7 +13,7 @@ Open the Vite URL printed in the terminal (normally `http://localhost:5173`). Ke
 
 ## Android build and test
 
-Requirements: Node.js 22 LTS or newer LTS, Android Studio with Android SDK Platform 36, and JDK 17 or newer. The project was built using JDK 21.
+Use Node.js 22 or 24 LTS, Android Studio with Android SDK Platform 36, and JDK 21.
 
 From the project root in PowerShell:
 

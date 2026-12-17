@@ -24,6 +24,7 @@ android/app/google-services.json
 
 # Generated Android and Gradle files
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/capacitor-cordova-android-plugins/

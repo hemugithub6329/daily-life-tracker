@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import storage from '../utils/fileStorage.js'
-import { formatDate, formatDisplayDate, calculateProgress } from '../utils/dateUtils.js'
+import { formatDisplayDate, fixedHabitsForDay, getToday, habitStats } from '../utils/dateUtils.js'
 import { emit, EVENTS } from '../utils/events.js'
 import ProgressBar from './ProgressBar.jsx'
 
-function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsChange }) {
+function HabitTracker({ fixedHabits, selectedDate, onFixedHabitsChange }) {
   // habitsStatus is object {habitName: boolean}
   const [habitsStatus, setHabitsStatus] = useState({})
   const [customHabits, setCustomHabits] = useState([])
@@ -18,185 +18,143 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
   const [editFixedText, setEditFixedText] = useState('')
   const [showFixedHabitManager, setShowFixedHabitManager] = useState(false)
 
+  const [isLoading, setIsLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const savingRef = useRef(false)
+  const currentDate = useRef(selectedDate)
+  currentDate.current = selectedDate
+  const today = selectedDate === getToday()
+
   useEffect(() => {
-    loadHabitsForDate(selectedDate)
-  }, [selectedDate])
+    let active = true
+    setIsLoading(true)
+    setEditingHabit(null)
+    setEditingFixedHabit(null)
+    setShowFixedHabitManager(false)
+    setError('')
+    storage.getAll().then(data => {
+      if (!active) return
+      const day = data[selectedDate] || {}
+      setHabitsStatus(fixedHabitsForDay(day.habits, data.fixedHabitsList ?? fixedHabits, today))
+      setCustomHabits(day.customHabits || [])
+    }).catch(() => {
+      if (active) setError('Could not load the habits for this date.')
+    }).finally(() => {
+      if (active) setIsLoading(false)
+    })
+    return () => { active = false }
+  }, [selectedDate, today])
 
-  const loadHabitsForDate = async (date) => {
-    const savedHabits = await storage.getHabits(date)
-    const savedCustomHabits = await storage.getCustomHabits(date)
-    
-    // Initialize habits object from saved data or create new with fixed habits
-    if (savedHabits && Object.keys(savedHabits).length > 0) {
-      setHabitsStatus(savedHabits)
-    } else {
-      // Create initial habits object with all fixed habits set to false
-      const initialHabits = {}
-      fixedHabits.forEach(name => {
-        initialHabits[name] = false
-      })
-      setHabitsStatus(initialHabits)
+  async function save(operations, commit, makeEvent) {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setError('')
+    try {
+      if (await operations() !== true) throw new Error('Habit save failed')
+      if (currentDate.current === selectedDate) commit?.()
+      emit(EVENTS.HABITS_UPDATED, { date: selectedDate, ...makeEvent })
+    } catch {
+      if (currentDate.current === selectedDate) setError('Could not save the habit change. Try again.')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
-    
-    setCustomHabits(savedCustomHabits || [])
   }
 
-  const handleToggleHabit = async (habitName) => {
-    const updated = { ...habitsStatus, [habitName]: !habitsStatus[habitName] }
-    setHabitsStatus(updated)
-    await storage.saveHabits(selectedDate, updated)
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: updated, customHabits })
+  function saveStatuses(updated, template, done) {
+    const useGlobalTemplate = today && template
+    return save(() => useGlobalTemplate ? storage.saveFixedHabitsForDay(selectedDate, template, updated)
+      : storage.saveHabits(selectedDate, updated), () => {
+        setHabitsStatus(updated)
+        if (useGlobalTemplate) onFixedHabitsChange?.(template)
+        done?.()
+      }, { habits: updated, customHabits })
   }
 
-  const handleAddCustomHabit = async () => {
-    if (!newHabitText.trim()) return
-    
-    const updated = [...customHabits, { text: newHabitText.trim(), status: 'none' }]
-    setCustomHabits(updated)
-    await storage.saveCustomHabits(selectedDate, updated)
-    setNewHabitText('')
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: habitsStatus, customHabits: updated })
+  function saveCustom(updated, done) {
+    return save(() => storage.saveCustomHabits(selectedDate, updated), () => {
+      setCustomHabits(updated)
+      done?.()
+    }, { habits: habitsStatus, customHabits: updated })
   }
 
-  // 3-state toggle for custom habits: none → completed → wrong → none
-  const handleToggleCustomHabit = async (index) => {
-    const currentHabit = customHabits[index]
-    let newStatus
-    
-    if (!currentHabit.status || currentHabit.status === 'none') {
-      newStatus = 'completed'
-    } else if (currentHabit.status === 'completed') {
-      newStatus = 'wrong'
-    } else {
-      newStatus = 'none'
-    }
-    
-    const updated = customHabits.map((h, i) => 
-      i === index ? { ...h, status: newStatus } : h
-    )
-    setCustomHabits(updated)
-    await storage.saveCustomHabits(selectedDate, updated)
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: habitsStatus, customHabits: updated })
+  const handleToggleHabit = habitName => saveStatuses({ ...habitsStatus, [habitName]: !habitsStatus[habitName] })
+
+  const handleAddCustomHabit = () => {
+    const text = newHabitText.trim()
+    if (text) return saveCustom([...customHabits, { text, status: 'none' }], () => setNewHabitText(''))
   }
 
-  const handleRemoveCustomHabit = async (index) => {
-    const updated = customHabits.filter((_, i) => i !== index)
-    setCustomHabits(updated)
-    await storage.saveCustomHabits(selectedDate, updated)
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: habitsStatus, customHabits: updated })
+  const handleToggleCustomHabit = index => {
+    const status = { completed: 'wrong', wrong: 'none' }[customHabits[index].status] || 'completed'
+    return saveCustom(customHabits.map((habit, position) => position === index ? { ...habit, status } : habit))
   }
 
-  const handleStartEdit = (index) => {
+  const handleRemoveCustomHabit = index => saveCustom(customHabits.filter((_, position) => position !== index))
+
+  const handleStartEdit = index => {
     setEditingHabit(index)
     setEditText(customHabits[index].text)
   }
 
-  const handleSaveEdit = async () => {
-    if (!editText.trim()) return
-    
-    const updated = customHabits.map((h, i) => 
-      i === editingHabit ? { ...h, text: editText.trim() } : h
-    )
-    setCustomHabits(updated)
-    await storage.saveCustomHabits(selectedDate, updated)
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: habitsStatus, customHabits: updated })
-    
-    setEditingHabit(null)
-    setEditText('')
+  const handleSaveEdit = () => {
+    const text = editText.trim()
+    if (!text) return
+    return saveCustom(customHabits.map((habit, index) => index === editingHabit ? { ...habit, text } : habit), () => {
+      setEditingHabit(null)
+      setEditText('')
+    })
   }
 
-  // Fixed habit management handlers
-  const handleAddFixedHabit = async () => {
-    if (!newFixedHabitText.trim()) return
-    const habitName = newFixedHabitText.trim()
-    
-    // Update fixed habits list
-    const updatedFixedHabits = [...fixedHabits, habitName]
-    await storage.saveFixedHabitsList(updatedFixedHabits)
-    
-    // Add to current habits status
-    const updatedHabitsStatus = { ...habitsStatus, [habitName]: false }
-    setHabitsStatus(updatedHabitsStatus)
-    await storage.saveHabits(selectedDate, updatedHabitsStatus)
-    
-    setNewFixedHabitText('')
-    
-    // Notify parent
-    if (onFixedHabitsChange) {
-      onFixedHabitsChange(updatedFixedHabits)
-    }
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: updatedHabitsStatus, customHabits })
+  const validFixedName = name => {
+    if (!name) return false
+    if (!Object.hasOwn(habitsStatus, name) && (!today || !fixedHabits.includes(name))) return true
+    setError('A fixed habit with that name already exists.')
+    return false
   }
 
-  const handleStartEditFixedHabit = (habitName) => {
+  const handleAddFixedHabit = () => {
+    const name = newFixedHabitText.trim()
+    if (!validFixedName(name)) return
+    return saveStatuses({ ...habitsStatus, [name]: false }, [...fixedHabits, name], () => setNewFixedHabitText(''))
+  }
+
+  const handleStartEditFixedHabit = habitName => {
     setEditingFixedHabit(habitName)
     setEditFixedText(habitName)
   }
 
-  const handleSaveFixedHabitEdit = async () => {
-    if (!editFixedText.trim() || editFixedText.trim() === editingFixedHabit) {
-      setEditingFixedHabit(null)
-      return
-    }
-    
+  const handleSaveFixedHabitEdit = () => {
     const oldName = editingFixedHabit
-    const newName = editFixedText.trim()
-    
-    // Update fixed habits list
-    const updatedFixedHabits = fixedHabits.map(h => h === oldName ? newName : h)
-    await storage.saveFixedHabitsList(updatedFixedHabits)
-    
-    // Update habits status with new key
-    const { [oldName]: oldValue, ...rest } = habitsStatus
-    const updatedHabitsStatus = { ...rest, [newName]: oldValue || false }
-    setHabitsStatus(updatedHabitsStatus)
-    await storage.saveHabits(selectedDate, updatedHabitsStatus)
-    
-    setEditingFixedHabit(null)
-    setEditFixedText('')
-    
-    // Notify parent
-    if (onFixedHabitsChange) {
-      onFixedHabitsChange(updatedFixedHabits)
-    }
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: updatedHabitsStatus, customHabits })
+    const name = editFixedText.trim()
+    if (name === oldName) { setEditingFixedHabit(null); return }
+    if (!validFixedName(name)) return
+    const updated = Object.fromEntries(Object.entries(habitsStatus).map(([habit, completed]) => [habit === oldName ? name : habit, completed]))
+    return saveStatuses(updated, fixedHabits.map(habit => habit === oldName ? name : habit), () => {
+      setEditingFixedHabit(null)
+      setEditFixedText('')
+    })
   }
 
-  const handleRemoveFixedHabit = async (habitName) => {
-    if (!confirm(`Delete "${habitName}"?`)) return
-    
-    // Update fixed habits list
-    const updatedFixedHabits = fixedHabits.filter(h => h !== habitName)
-    await storage.saveFixedHabitsList(updatedFixedHabits)
-    
-    // Remove from habits status
-    const { [habitName]: _, ...rest } = habitsStatus
-    const updatedHabitsStatus = { ...rest }
-    setHabitsStatus(updatedHabitsStatus)
-    await storage.saveHabits(selectedDate, updatedHabitsStatus)
-    
-    // Notify parent
-    if (onFixedHabitsChange) {
-      onFixedHabitsChange(updatedFixedHabits)
-    }
-    emit(EVENTS.HABITS_UPDATED, { date: selectedDate, habits: updatedHabitsStatus, customHabits })
+  const handleRemoveFixedHabit = habitName => {
+    if (!confirm('Delete "' + habitName + '"?')) return
+    const { [habitName]: removed, ...updated } = habitsStatus
+    return saveStatuses(updated, fixedHabits.filter(habit => habit !== habitName))
   }
 
-  // Calculate progress - only count 'completed' status for custom habits
-  const fixedCompleted = Object.values(habitsStatus).filter(Boolean).length
-  const customCompleted = customHabits.filter(h => h.status === 'completed').length
-  const completedCount = fixedCompleted + customCompleted
-  const totalCount = Object.keys(habitsStatus).length + customHabits.length
-  const percentage = totalCount > 0 ? (completedCount / totalCount) * 100 : 0
+  const { completed: completedCount, total: totalCount, percentage } = habitStats(habitsStatus, customHabits)
 
   return (
-    <div className="bg-white border-2 border-blue-200 rounded-2xl p-3 sm:p-6 h-full flex flex-col shadow-xl hover:shadow-2xl transition-all">
+    <fieldset disabled={isLoading || saving} className="min-w-0 bg-white border-2 border-blue-200 rounded-2xl p-3 sm:p-6 h-full flex flex-col shadow-xl hover:shadow-2xl transition-all">
       <div className="flex items-center justify-between mb-2 sm:mb-4">
         <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
           <span className="text-xl sm:text-2xl">✅</span>
           Habit Tracker
         </h2>
       </div>
+      {error && <p role="alert" className="mb-2 text-sm text-rose-700">{error}</p>}
 
       <p className="text-xs sm:text-sm text-slate-600 mb-2 sm:mb-3 font-medium">{formatDisplayDate(new Date(selectedDate))}</p>
 
@@ -258,6 +216,8 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
             >
               <button
                 onClick={() => handleToggleHabit(habitName)}
+                aria-pressed={completed}
+                aria-label={(completed ? 'Mark incomplete: ' : 'Complete: ') + habitName}
                 className={`flex-shrink-0 w-8 h-8 sm:w-6 sm:h-6 rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 shadow-sm ${
                   completed
                     ? 'bg-emerald-500 border-emerald-500 shadow-md'
@@ -281,12 +241,12 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                     className="flex-1 px-2 py-1 border-2 border-blue-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm"
                     autoFocus
                   />
-                  <button onClick={handleSaveFixedHabitEdit} className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95">
+                  <button onClick={handleSaveFixedHabitEdit} aria-label="Save habit name" className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95">
                     <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
                   </button>
-                  <button onClick={() => setEditingFixedHabit(null)} className="p-2 sm:p-1.5 hover:bg-red-100 rounded-xl text-red-600 transition-colors active:scale-95">
+                  <button onClick={() => setEditingFixedHabit(null)} aria-label="Cancel habit edit" className="p-2 sm:p-1.5 hover:bg-red-100 rounded-xl text-red-600 transition-colors active:scale-95">
                     <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                     </svg>
@@ -305,6 +265,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                     <div className="flex gap-1 flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                       <button
                         onClick={() => handleStartEditFixedHabit(habitName)}
+                        aria-label={'Edit: ' + habitName}
                         className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95"
                       >
                         <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -313,6 +274,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                       </button>
                       <button
                         onClick={() => handleRemoveFixedHabit(habitName)}
+                        aria-label={'Remove: ' + habitName}
                         className="p-2 sm:p-1.5 hover:bg-red-100 rounded-xl text-red-600 transition-colors active:scale-95"
                       >
                         <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -363,13 +325,14 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                     className="flex-1 px-2 py-1 border-2 border-blue-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm"
                     autoFocus
                   />
-                  <button onClick={handleSaveEdit} className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95">
+                  <button onClick={handleSaveEdit} aria-label="Save custom habit" className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95">
                     <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
                   </button>
                   <button
                     onClick={() => setEditingHabit(null)}
+                    aria-label="Cancel custom habit edit"
                     className="p-2 sm:p-1.5 hover:bg-red-100 rounded-xl text-red-600 transition-colors active:scale-95"
                   >
                     <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -382,6 +345,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                   {/* 3-state checkbox button */}
                   <button
                     onClick={() => handleToggleCustomHabit(index)}
+                    aria-label={habit.text + ': ' + (habit.status === 'wrong' ? 'incorrect' : habit.status === 'completed' ? 'complete' : 'incomplete') + '. Change status'}
                     className={`flex-shrink-0 w-8 h-8 sm:w-6 sm:h-6 rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 shadow-sm ${
                       !habit.status || habit.status === 'none'
                         ? 'border-blue-400 hover:border-blue-500 hover:bg-blue-50'
@@ -413,6 +377,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                   <div className="flex gap-1 flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                     <button
                       onClick={() => handleStartEdit(index)}
+                      aria-label={'Edit: ' + habit.text}
                       className="p-2 sm:p-1.5 hover:bg-blue-100 rounded-xl text-blue-600 transition-colors active:scale-95"
                     >
                       <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -421,6 +386,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
                     </button>
                     <button
                       onClick={() => handleRemoveCustomHabit(index)}
+                      aria-label={'Remove: ' + habit.text}
                       className="p-2 sm:p-1.5 hover:bg-red-100 rounded-xl text-red-600 transition-colors active:scale-95"
                     >
                       <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -434,7 +400,7 @@ function HabitTracker({ fixedHabits, selectedDate, onDateChange, onFixedHabitsCh
           ))}
         </div>
       </div>
-    </div>
+    </fieldset>
   )
 }
 

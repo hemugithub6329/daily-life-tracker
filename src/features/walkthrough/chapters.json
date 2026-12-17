@@ -1,0 +1,53 @@
+{
+  "duration": 279.733,
+  "chapters": [
+    {
+      "title": "Dashboard",
+      "start": 0.0
+    },
+    {
+      "title": "Daily tasks",
+      "start": 11.167
+    },
+    {
+      "title": "Calendar & notes",
+      "start": 23.667
+    },
+    {
+      "title": "Reminders & goals",
+      "start": 35.733
+    },
+    {
+      "title": "Tracker & files",
+      "start": 45.967
+    },
+    {
+      "title": "Time & alarms",
+      "start": 60.167
+    },
+    {
+      "title": "Money transactions",
+      "start": 78.567
+    },
+    {
+      "title": "Borrow & lend",
+      "start": 133.167
+    },
+    {
+      "title": "Notes & interest",
+      "start": 170.933
+    },
+    {
+      "title": "Money history & tools",
+      "start": 187.167
+    },
+    {
+      "title": "Phone & focus",
+      "start": 244.333
+    },
+    {
+      "title": "Backups & storage",
+      "start": 258.733
+    }
+  ]
+}

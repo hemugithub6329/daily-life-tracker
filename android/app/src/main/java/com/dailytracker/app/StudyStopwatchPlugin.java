@@ -85,4 +85,9 @@ public class StudyStopwatchPlugin extends Plugin {
         call.resolve(StudyStopwatchService.readState(getContext()));
     }
 
+    @PluginMethod
+    public void acknowledge(PluginCall call) {
+        if (StudyStopwatchService.acknowledge(getContext(), call.getString("id"))) call.resolve();
+        else call.reject("Could not mark the study session as saved.");
+    }
 }

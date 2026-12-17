@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App } from '@capacitor/app'
 import { registerPlugin } from '@capacitor/core'
 import { useAppBackHandler } from '../utils/backNavigation.js'
+import ModalDialog from './ModalDialog.jsx'
 
 const AppLimits = registerPlugin('AppLimits')
 
@@ -22,9 +23,14 @@ function AppLimitsModal({ onClose }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(true)
+  const [activeConfig, setActiveConfig] = useState({ enabled: true, apps: [] })
 
+  function close() {
+    if (saving) return
+    if (saved || window.confirm('Discard unsaved changes to app limits?')) onClose()
+  }
   useAppBackHandler(() => {
-    onClose()
+    close()
     return true
   }, true, 10)
 
@@ -40,15 +46,17 @@ function AppLimitsModal({ onClose }) {
           AppLimits.getConfig()
         ])
         setInstalledApps(appsResult.apps || [])
-        setConfig({
+        const restored = {
           enabled: savedConfig.enabled !== false,
           apps: Array.isArray(savedConfig.apps) ? savedConfig.apps : []
-        })
+        }
+        setConfig(restored)
+        setActiveConfig(restored)
         setSaved(true)
+        setError('')
       }
       setStatus(currentStatus)
       setUsageMillis(usageResult.usageMillis || {})
-      setError('')
     } catch (loadError) {
       console.error('Unable to load Android app limits:', loadError)
       setError('App limits could not be loaded. Please try again.')
@@ -138,6 +146,7 @@ function AppLimitsModal({ onClose }) {
     setError('')
     try {
       await AppLimits.setConfig(config)
+      setActiveConfig(config)
       setSaved(true)
     } catch (saveError) {
       console.error('Unable to save Android app limits:', saveError)
@@ -157,18 +166,18 @@ function AppLimitsModal({ onClose }) {
     }
   }
 
-  const protectionActive = config.enabled && config.apps.length > 0
+  const protectionActive = activeConfig.enabled && activeConfig.apps.length > 0
     && status.usageAccess && status.accessibilityEnabled
 
   return (
-    <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-950/60 safe-area-top safe-area-bottom">
+    <ModalDialog open onClose={close} labelledBy="app-limits-title" className="!p-0 safe-area-top safe-area-bottom">
       <section className="mx-auto min-h-full w-full max-w-3xl bg-slate-50 shadow-2xl">
         <header className="sticky top-0 z-10 flex items-center justify-between bg-gradient-to-r from-indigo-700 to-blue-600 px-4 py-4 text-white shadow-lg sm:px-6">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-100">Focus tools</p>
-            <h1 className="text-xl font-bold sm:text-2xl">App limits</h1>
+            <h2 id="app-limits-title" className="text-xl font-bold sm:text-2xl">App limits</h2>
           </div>
-          <button onClick={onClose} className="rounded-full bg-white/15 px-4 py-2 text-sm font-semibold hover:bg-white/25">
+          <button onClick={close} disabled={saving} className="rounded-full bg-white/15 px-4 py-2 text-sm font-semibold hover:bg-white/25">
             Done
           </button>
         </header>
@@ -178,11 +187,11 @@ function AppLimitsModal({ onClose }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-bold text-slate-900">
-                  {protectionActive ? 'Protection is active' : config.enabled ? 'Finish setup to enforce limits' : 'Protection is paused'}
+                  {protectionActive ? 'Protection is active' : activeConfig.enabled ? 'Finish setup to enforce limits' : 'Protection is paused'}
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
                   {protectionActive
-                    ? `${config.apps.length} selected ${config.apps.length === 1 ? 'app' : 'apps'} are being monitored.`
+                    ? `${activeConfig.apps.length} selected ${activeConfig.apps.length === 1 ? 'app' : 'apps'} monitored.`
                     : 'Android requires both permissions below to monitor and enforce app limits.'}
                 </p>
               </div>
@@ -307,14 +316,14 @@ function AppLimitsModal({ onClose }) {
           </section>
 
           <div className="sticky bottom-0 flex gap-3 bg-slate-50 py-3">
-            <button onClick={onClose} className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 font-semibold text-slate-700">Close</button>
+            <button onClick={close} disabled={saving} className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 font-semibold text-slate-700">Close</button>
             <button onClick={saveConfig} disabled={saving || saved} className="flex-1 rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
               {saving ? 'Saving…' : saved ? 'Saved' : 'Save app limits'}
             </button>
           </div>
         </main>
       </section>
-    </div>
+    </ModalDialog>
   )
 }
 

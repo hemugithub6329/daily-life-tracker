@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import ModalDialog from './ModalDialog.jsx'
+import { useState, useEffect, useMemo } from 'react'
 import storage from '../utils/fileStorage.js'
 import { 
   format, 
@@ -12,38 +13,31 @@ import {
   isSameMonth,
   isSameDay
 } from 'date-fns'
-import { formatDate } from '../utils/dateUtils.js'
+import { fixedHabitsForDay, formatDate, getToday, habitStats } from '../utils/dateUtils.js'
 import { emit, on, NOTES_UPDATED, EVENTS } from '../utils/events.js'
+import NoteSecurityDialog from '../features/notes/NoteSecurityDialog.jsx'
+import { readNoteRecord, readNoteSecurity } from '../features/notes/notesVault.js'
 import DayActionModal from './DayActionModal.jsx'
-import ChangePasswordModal from './ChangePasswordModal.jsx'
-import DeletePasswordModal from './DeletePasswordModal.jsx'
-import { verifyPassword, hashPassword } from '../utils/passwordUtils.js'
-import RecoveryPatternModal from './RecoveryPatternModal.jsx'
 import { useAppBackHandler } from '../utils/backNavigation.js'
+
+const progressShades = [
+  'bg-emerald-100', 'bg-emerald-200', 'bg-emerald-300', 'bg-emerald-400', 'bg-emerald-500'
+]
 
 function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, onMoveToDay }) {
   const [currentMonth, setCurrentMonth] = useState(() => new Date(`${selectedDate}T00:00:00`))
-  const [calendarDays, setCalendarDays] = useState([])
-  const [notesData, setNotesData] = useState({})
-  const [habitsData, setHabitsData] = useState({})
-  const [studyTargetsData, setStudyTargetsData] = useState({})
-  const [lockedNotes, setLockedNotes] = useState({})
+  const [records, setRecords] = useState({})
+  const [error, setError] = useState('')
   const [viewMode, setViewMode] = useState('habits')
   const [showDayActionModal, setShowDayActionModal] = useState(false)
   const [selectedDayForAction, setSelectedDayForAction] = useState(null)
   
   // Master password state
   const [showChangePassword, setShowChangePassword] = useState(false)
-  const [showDeletePassword, setShowDeletePassword] = useState(false)
-  const [showRecoveryPattern, setShowRecoveryPattern] = useState(false)
-  const [masterPasswordHash, setMasterPasswordHash] = useState('')
-  const [masterPasswordHint, setMasterPasswordHint] = useState('')
-  const [recoveryPatternHash, setRecoveryPatternHash] = useState('')
+  const security = readNoteSecurity(records)
 
   const handleBack = () => {
-    if (showDeletePassword) setShowDeletePassword(false)
-    else if (showRecoveryPattern) setShowRecoveryPattern(false)
-    else if (showChangePassword) setShowChangePassword(false)
+    if (showChangePassword) setShowChangePassword(false)
     else if (showDayActionModal) {
       setShowDayActionModal(false)
       setSelectedDayForAction(null)
@@ -53,141 +47,68 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
   useAppBackHandler(handleBack, true, 10)
 
   useEffect(() => {
-    loadCalendarData()
-    loadMasterPassword()
-    
-    const unsubscribeNotes = on(NOTES_UPDATED, () => {
-      loadCalendarData()
-    })
-
-    const unsubscribeHabits = on(EVENTS.HABITS_UPDATED, () => {
-      loadCalendarData()
-    })
-    const unsubscribeStudyTargets = on(EVENTS.STUDY_TARGETS_UPDATED, () => {
-      loadCalendarData()
-    })
-    const unsubscribeMasterPassword = on(EVENTS.MASTER_PASSWORD_UPDATED, loadMasterPassword)
-    
-    // Listen for undo/redo state restoration
-    const handleStateRestored = () => {
-      loadCalendarData()
-      loadMasterPassword()
+    let active = true
+    let revision = 0
+    async function refresh() {
+      const request = ++revision
+      try {
+        const data = await storage.getAll()
+        if (active && request === revision) {
+          setRecords(data)
+          setError('')
+        }
+      } catch {
+        if (active && request === revision) setError('Could not load saved calendar records.')
+      }
     }
-    window.addEventListener('state-restored', handleStateRestored)
-    
+    void refresh()
+    const events = [NOTES_UPDATED, EVENTS.HABITS_UPDATED, EVENTS.STUDY_TARGETS_UPDATED, EVENTS.MASTER_PASSWORD_UPDATED]
+    const subscriptions = events.map(event => on(event, refresh))
+    window.addEventListener('state-restored', refresh)
     return () => {
-      unsubscribeNotes()
-      unsubscribeHabits()
-      unsubscribeStudyTargets()
-      unsubscribeMasterPassword()
-      window.removeEventListener('state-restored', handleStateRestored)
+      active = false
+      subscriptions.forEach(unsubscribe => unsubscribe())
+      window.removeEventListener('state-restored', refresh)
     }
-  }, [currentMonth])
-  
-  const loadMasterPassword = async () => {
-    const masterPassword = await storage.getMasterPassword()
-    setMasterPasswordHash(masterPassword.hash)
-    setMasterPasswordHint(masterPassword.hint)
-    setRecoveryPatternHash(masterPassword.recoveryPatternHash)
-  }
+  }, [])
 
-  const loadCalendarData = async () => {
-    const monthStart = startOfMonth(currentMonth)
-    const monthEnd = endOfMonth(monthStart)
-    const calendarStart = startOfWeek(monthStart, { weekStartsOn: 1 })
-    const calendarEnd = endOfWeek(monthEnd, { weekStartsOn: 1 })
-    
+  const calendarDays = useMemo(() => {
+    const first = startOfWeek(startOfMonth(currentMonth), { weekStartsOn: 1 })
+    const last = endOfWeek(endOfMonth(currentMonth), { weekStartsOn: 1 })
     const days = []
-    let day = calendarStart
-    
-    while (day <= calendarEnd) {
-      days.push(day)
-      day = addDays(day, 1)
-    }
-    
-    setCalendarDays(days)
-    
-    const allData = await storage.getAll()
-    const allNotes = {}
-    const allHabits = {}
-    const allStudyTargets = {}
-    
-    days.forEach(day => {
-      const key = formatDate(day)
-      if (allData[key]) {
-        // Extract notes (check both 'notes' and 'note' for backward compatibility)
-        if (allData[key].notes || allData[key].note || typeof allData[key] === 'string') {
-          allNotes[key] = allData[key].notes || allData[key].note || allData[key]
-        }
-        // Extract habits data
-        if (allData[key].habits || allData[key].customHabits) {
-          allHabits[key] = {
-            habits: allData[key].habits || {},
-            customHabits: allData[key].customHabits || []
-          }
-        }
-        if (allData[key].studyTargets) {
-          allStudyTargets[key] = allData[key].studyTargets
-        }
-      }
-    })
-    
-    setNotesData(allNotes)
-    setHabitsData(allHabits)
-    setStudyTargetsData(allStudyTargets)
-    
-    // Load lock status for notes (only for notes with content)
-    const allLockedNotes = {}
-    days.forEach(day => {
-      const key = formatDate(day)
-      const noteContent = allData[key]?.notes || ''
-      if (allData[key]?.isLocked && noteContent && noteContent.trim().length > 0) {
-        allLockedNotes[key] = true
-      }
-    })
-    setLockedNotes(allLockedNotes)
+    for (let day = first; day <= last; day = addDays(day, 1)) days.push(day)
+    return days
+  }, [currentMonth])
+
+  const noteList = useMemo(() => Object.keys(records)
+    .filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date))
+    .sort((a, b) => b.localeCompare(a))
+    .flatMap(date => {
+      const note = readNoteRecord(records, date)
+      if (!note.encrypted && !note.text.trim()) return []
+      return [{
+        date, isLocked: note.locked,
+        preview: note.locked ? 'Locked note' : note.text.length > 60 ? note.text.slice(0, 60) + '?' : note.text
+      }]
+    }), [records])
+
+  const notesByDate = useMemo(() => new Map(noteList.map(note => [note.date, note])), [noteList])
+  const hasNote = day => notesByDate.has(formatDate(day))
+  const isNoteLocked = day => notesByDate.get(formatDate(day))?.isLocked
+
+  const getDayHabitStats = day => {
+    const date = formatDate(day)
+    const record = records[date]
+    const habits = date === getToday() ? fixedHabitsForDay(record?.habits, fixedHabits, true) : record?.habits
+    return habitStats(habits, record?.customHabits)
   }
 
-  const hasNote = (date) => {
-    const dateKey = formatDate(date)
-    const note = notesData[dateKey]
-    return note && note.trim && note.trim().length > 0
-  }
-
-  const isNoteLocked = (date) => {
-    const dateKey = formatDate(date)
-    const noteContent = notesData[dateKey]
-    return lockedNotes[dateKey] && noteContent && noteContent.trim().length > 0
-  }
-
-  const getDayHabitStats = (date) => {
-    const dateKey = formatDate(date)
-    const dayData = habitsData[dateKey]
-    
-    if (!dayData) return { completed: 0, total: 0, percentage: 0 }
-    
-    const habits = dayData.habits || {}
-    const customHabits = dayData.customHabits || []
-    
-    const fixedCompleted = Object.values(habits).filter(Boolean).length
-    const customCompleted = customHabits.filter(h => h.status === 'completed').length
-    const completedHabits = fixedCompleted + customCompleted
-    const totalHabits = Object.keys(habits).length + customHabits.length
-    
-    return {
-      completed: completedHabits,
-      total: totalHabits,
-      percentage: totalHabits > 0 ? Math.round((completedHabits / totalHabits) * 100) : 0
-    }
-  }
-
-  const getDayStudyTargetStats = (date) => {
-    const targets = studyTargetsData[formatDate(date)] || []
+  const getDayStudyTargetStats = day => {
+    const targets = records[formatDate(day)]?.studyTargets ?? []
     const completed = targets.filter(target => target.completed).length
     return {
-      completed,
-      total: targets.length,
-      percentage: targets.length ? Math.round((completed / targets.length) * 100) : 0
+      completed, total: targets.length,
+      percentage: targets.length ? Math.round(completed / targets.length * 100) : 0
     }
   }
 
@@ -220,97 +141,14 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
     onDayClick(dateKey)
   }
   
-  const handleChangePassword = async (oldPassword, newPassword, newHint) => {
-    const isOldPasswordValid = await verifyPassword(oldPassword, masterPasswordHash)
-    if (!isOldPasswordValid) {
-      return { success: false, error: 'Old password is incorrect' }
-    }
-    
-    const newPasswordHash = await hashPassword(newPassword)
-    await storage.updateMasterPassword(newPasswordHash, newHint)
-    setMasterPasswordHash(newPasswordHash)
-    setMasterPasswordHint(newHint)
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-    return { success: true }
-  }
 
-  const handleSaveRecoveryPattern = async (patternHash) => {
-    await storage.setMasterPasswordRecoveryPattern(patternHash)
-    setRecoveryPatternHash(patternHash)
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-  }
-
-  const handlePatternSubmit = async (pattern) => {
-    const isValid = await verifyPassword(pattern.join(','), recoveryPatternHash)
-    return isValid
-      ? { success: true }
-      : { success: false, error: 'The recovery pattern is incorrect' }
-  }
-
-  const handleRecoverPassword = async (newPassword) => {
-    try {
-      const newPasswordHash = await hashPassword(newPassword)
-      await storage.updateMasterPassword(newPasswordHash, masterPasswordHint)
-      setMasterPasswordHash(newPasswordHash)
-      emit(EVENTS.MASTER_PASSWORD_UPDATED)
-      return { success: true }
-    } catch (error) {
-      console.error('Could not reset the master password:', error)
-      return { success: false, error: 'Could not reset the master password. Please try again.' }
-    }
-  }
-  
-  const handleDeletePassword = async (currentPassword) => {
-    if (currentPassword) {
-      const isValid = await verifyPassword(currentPassword, masterPasswordHash)
-      if (!isValid) {
-        return { success: false, error: 'Incorrect password' }
-      }
-    }
-    
-    await storage.deleteMasterPassword()
-    setMasterPasswordHash('')
-    setMasterPasswordHint('')
-    setRecoveryPatternHash('')
-    setLockedNotes({})
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-    return { success: true }
-  }
-
-  const getNotesList = () => {
-    const notes = []
-    Object.entries(notesData).forEach(([dateKey, note]) => {
-      if (note && note.trim().length > 0) {
-        const isLocked = lockedNotes[dateKey] && note.trim().length > 0
-        notes.push({
-          date: dateKey,
-          preview: isLocked ? '🔒 This note is locked - enter password to view' : (note.length > 60 ? note.substring(0, 60) + '...' : note),
-          fullNote: note,
-          isLocked: isLocked
-        })
-      }
-    })
-    // Sort by date descending (newest first)
-    return notes.sort((a, b) => new Date(b.date) - new Date(a.date))
-  }
-
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget) {
-      onClose()
-    }
-  }
-
-  const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
   return (
-    <div 
-      className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-0 sm:p-2 animate-fade-in safe-area-top safe-area-bottom"
-      onClick={handleBackdropClick}
-    >
+    <ModalDialog open onClose={onClose} labelledBy="calendar-dialog-title" dismissOnBackdrop className="items-center justify-center !p-0 sm:!p-2 safe-area-top safe-area-bottom open:flex">
       <div className="bg-white rounded-none sm:rounded-xl shadow-2xl w-full h-dvh md:h-auto md:max-h-[90vh] md:max-w-6xl modal-enter border border-blue-200 flex flex-col sm:my-2 md:my-8">
         {/* Header - Fixed */}
         <div className="flex-shrink-0 p-4 sm:p-6 border-b bg-gradient-to-r from-blue-500 to-indigo-500 sm:rounded-t-xl flex items-center justify-between">
-          <h2 className="text-2xl font-bold text-white flex items-center gap-3">
+          <h2 id="calendar-dialog-title" className="text-2xl font-bold text-white flex items-center gap-3">
             <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
@@ -318,29 +156,11 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
           </h2>
           <div className="flex items-center gap-3">
             {/* Master password settings button */}
-            {masterPasswordHash && (
-              <>
-                <button
-                  onClick={() => setShowChangePassword(true)}
-                  className="text-white/80 hover:text-white p-2 sm:p-3 rounded-lg hover:bg-white/10 transition-colors min-w-[44px] min-h-[44px]"
-                  title="Change master password"
-                  aria-label="Change master password"
-                >
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => setShowRecoveryPattern(true)}
-                  className="rounded-lg px-2 py-2 text-xs font-semibold text-white/90 hover:bg-white/10 sm:px-3 sm:text-sm"
-                  title={recoveryPatternHash ? 'Change recovery pattern' : 'Set recovery pattern'}
-                >
-                  {recoveryPatternHash ? 'Recovery' : 'Set recovery'}
-                </button>
-              </>
-            )}
+                        {security?.configured && <button type="button" onClick={() => setShowChangePassword(true)}
+              className="min-h-11 rounded-lg bg-white/15 px-3 text-xs font-semibold text-white">Notes password</button>}
             <button 
               onClick={onClose}
+              aria-label="Close calendar"
               className="text-white/80 hover:text-white text-3xl font-bold flex-shrink-0"
             >
               ×
@@ -350,16 +170,18 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
 
         {/* Content - Scrollable */}
         <div className="flex-1 overflow-y-auto p-4 md:p-6">
+          {error && <p role="alert" className="mb-3 text-sm text-rose-700">{error}</p>}
           {/* View Toggle - Always Visible */}
           <div className="flex gap-2 mb-6 flex-wrap md:flex-nowrap">
             {[
               { id: 'habits', label: 'Habit Tracker' },
               { id: 'studyTargets', label: 'Study Targets' },
-              { id: 'notes', label: `Notes (${getNotesList().length})` }
+              { id: 'notes', label: `Notes (${noteList.length})` }
             ].map(view => (
               <button
                 key={view.id}
                 onClick={() => setViewMode(view.id)}
+                aria-pressed={viewMode === view.id}
                 className={`flex-1 min-w-[100px] py-2 px-3 rounded-lg font-medium transition-all text-sm md:text-base ${
                   viewMode === view.id
                     ? 'bg-blue-500 text-white shadow-md'
@@ -371,12 +193,17 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
             ))}
           </div>
 
+          <button type="button" onClick={() => handleOpenNotes(formatDate(new Date()))}
+            className="mb-3 min-h-11 rounded-lg bg-indigo-50 px-3 text-sm font-semibold text-indigo-800 hover:bg-indigo-100">
+            Open today's note
+          </button>
+
           {viewMode !== 'notes' ? (
             <>
               {/* Month Navigation */}
               <div className="flex items-center justify-between gap-4 mb-6">
                 <button 
-                  onClick={handlePrevMonth} 
+                  onClick={handlePrevMonth} aria-label="Previous month"
                   className="p-2 hover:bg-slate-100 rounded-lg transition-colors text-slate-600 hover:text-slate-800"
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -387,7 +214,7 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                   {format(currentMonth, 'MMMM yyyy')}
                 </span>
                 <button 
-                  onClick={handleNextMonth} 
+                  onClick={handleNextMonth} aria-label="Next month"
                   className="p-2 hover:bg-slate-100 rounded-lg transition-colors text-slate-600 hover:text-slate-800"
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -422,9 +249,9 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                     : isToday
                       ? 'border-blue-500'
                       : progressStats.total > 0
-                        ? 'border-emerald-400'
+                        ? 'border-emerald-300'
                         : dayHasNote
-                          ? 'border-emerald-400'
+                          ? 'border-amber-300'
                         : isCurrentMonth
                           ? 'border-blue-200'
                           : 'border-slate-200'
@@ -447,12 +274,13 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                       title={`${format(day, 'MMM d')}${isToday ? ' • Today' : ''}${isSelectedDate ? ' • Viewing date' : ''}: ${progressStats.completed}/${progressStats.total} ${progressName}${dayHasNote ? ' • Has note' : ''}`}
                       aria-label={`${format(day, 'MMMM d, yyyy')}${isToday ? ', today' : ''}${isSelectedDate ? ', selected date' : ''}`}
                     >
-                      {progressStats.total > 0 && (
+                      {progressStats.percentage > 0 && (
                         <div
-                          className={`absolute bottom-0 left-0 right-0 transition-all ${
-                            progressStats.percentage >= 50 ? 'bg-blue-500' : 'bg-slate-400'
+                          aria-hidden="true"
+                          className={`absolute bottom-0 left-0 right-0 motion-safe:transition-[height,background-color] ${
+                            progressShades[Math.floor(progressStats.percentage / 25)]
                           }`}
-                          style={{ height: `${progressStats.percentage}%`, opacity: 0.3 }}
+                          style={{ height: `${progressStats.percentage}%` }}
                         ></div>
                       )}
 
@@ -463,13 +291,13 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                         </span>
                         {/* Note indicator - Prominent icon */}
                         {dayHasNote && (
-                          <div className={`w-5 h-5 rounded-full flex items-center justify-center shadow-sm ${dayIsLocked ? 'bg-red-500' : 'bg-emerald-500'}`}>
+                          <div aria-hidden="true" className={`w-5 h-5 rounded-full flex items-center justify-center shadow-sm ${dayIsLocked ? 'bg-red-500' : 'bg-amber-300'}`}>
                             {dayIsLocked ? (
                               <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                               </svg>
                             ) : (
-                              <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <svg className="w-3 h-3 text-amber-950" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                               </svg>
                             )}
@@ -480,10 +308,10 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                       <div className="flex flex-col items-center gap-0.5 mt-auto relative z-10">
                         {progressStats.total > 0 && (
                           <>
-                            <span className="text-[10px] sm:text-xs font-semibold text-slate-800">
+                            <span className="text-[10px] sm:text-xs font-semibold text-slate-950">
                               {progressStats.completed}/{progressStats.total}
                             </span>
-                            <span className="text-[9px] sm:text-[10px] font-medium text-slate-600">
+                            <span className="text-[9px] sm:text-[10px] font-medium text-slate-950">
                               {progressStats.percentage}%
                             </span>
                           </>
@@ -505,7 +333,7 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                   <span className="text-slate-600">Viewing date</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
+                  <div className="w-2 h-2 rounded-full bg-amber-300"></div>
                   <span className="text-slate-600">Note</span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -513,24 +341,15 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                   <span className="text-slate-600">Locked Note</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <div className="w-3 h-3 bg-blue-500 rounded opacity-30"></div>
-                  <span className="text-slate-600">&gt;50% Complete</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="w-3 h-3 bg-slate-400 rounded opacity-30"></div>
-                  <span className="text-slate-600">&lt;50% Complete</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="px-1.5 py-0.5 border-2 border-blue-500 rounded text-blue-600 font-semibold text-[10px]">
-                    Today
-                  </div>
+                  <div className="h-3 w-7 rounded bg-gradient-to-r from-emerald-100 via-emerald-300 to-emerald-500"></div>
+                  <span className="text-slate-600">Progress</span>
                 </div>
               </div>
             </>
           ) : (
             /* List View */
             <div className="overflow-y-auto" style={{ maxHeight: 'calc(100vh - 300px)' }}>
-              {getNotesList().length === 0 ? (
+              {noteList.length === 0 ? (
                 <div className="text-center py-12 text-slate-500">
                   <p className="text-2xl mb-2">📝</p>
                   <p className="text-lg font-medium">No notes yet</p>
@@ -538,7 +357,7 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {getNotesList().map((noteItem) => (
+                  {noteList.map((noteItem) => (
                     <button
                       key={noteItem.date}
                       onClick={() => handleNoteClick(noteItem.date)}
@@ -595,33 +414,13 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
           />
         )}
         
-        {/* Change Password Modal */}
-        <ChangePasswordModal
-          isOpen={showChangePassword}
-          onClose={() => setShowChangePassword(false)}
-          onChangePassword={handleChangePassword}
-          currentHint={masterPasswordHint}
-          onDeletePassword={() => setShowDeletePassword(true)}
-          recoveryPatternHash={recoveryPatternHash}
-          onPatternSubmit={handlePatternSubmit}
-          onRecoverPassword={handleRecoverPassword}
-        />
-        
-        {/* Delete Password Modal */}
-        <DeletePasswordModal
-          isOpen={showDeletePassword}
-          onClose={() => setShowDeletePassword(false)}
-          onDeletePassword={handleDeletePassword}
-          requirePassword={true}
-        />
-        <RecoveryPatternModal
-          isOpen={showRecoveryPattern}
-          onClose={() => setShowRecoveryPattern(false)}
-          masterPasswordHash={masterPasswordHash}
-          onSave={handleSaveRecoveryPattern}
-        />
+        {showChangePassword && <NoteSecurityDialog initialMode="change" security={security}
+          onClose={() => setShowChangePassword(false)} onFinish={() => {
+            setShowChangePassword(false)
+            emit(EVENTS.MASTER_PASSWORD_UPDATED)
+          }} />}
       </div>
-    </div>
+    </ModalDialog>
   )
 }
 

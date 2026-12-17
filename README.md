@@ -1,221 +1,186 @@
 # Daily Life Tracker
 
-Daily Life Tracker is a local-first planner and progress tracker for daily habits, study, goals, notes, and related activities. It uses React and Vite for the interface, Electron for Windows, and Capacitor for Android.
+Daily Life Tracker helps you plan your day, track study and habits, save notes, set alarms, and manage money. Open **Watch app tour** on the dashboard for an English walkthrough.
 
-This guide is written for a fresh Windows computer. Follow the sections in order and copy commands into **PowerShell**.
+## Download and install
 
-## Start here: choose what you want to do
+| Device | Ready-to-use download |
+| --- | --- |
+| Windows PC (x64) | [Download the Windows installer (.exe)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.1/Daily-Tracker-Setup-1.6.1.exe) |
+| Android phone or tablet (Android 7.0 or newer) | [Download the Android app (.apk)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.1/Daily-Tracker-1.6.1.apk) |
 
-You do not need to understand or edit the code just to run the app.
+On Windows, open the downloaded `.exe`, follow the installer, then open **Daily Tracker** from the Start menu. This installer is unsigned.
 
-- To **try it in a browser**, follow Parts 1–4 and run `npm run dev`.
-- To **use the Windows desktop version**, follow Parts 1–4 and run `npm run electron:dev`.
-- To **make Windows installer/portable EXE files**, follow Parts 1–3, then Part 5.
-- To **make an Android APK**, follow Parts 1–3, then the optional Android section in Part 6. Android builds need additional software.
+On Android, open the downloaded `.apk` from **Downloads** and tap **Install**, then **Open**. If Android asks you to allow installs from the app that opened the file, follow its install prompt. The APK uses a development signing key. If your phone reports that an existing copy uses a different key, export both backups from the old app before replacing it. [Android install help](https://support.google.com/android/answer/9457058?hl=en)
 
-Run all commands in PowerShell, not inside a browser and not in the Android Studio search box. You can open PowerShell from the Windows Start menu. You do not need to run PowerShell as Administrator.
+See [the v1.6.1 release](https://github.com/hemugithub6329/daily-life-tracker/releases/tag/v1.6.1) for release notes and file checksums.
+
+## Run or build it yourself
+
+This guide starts from a fresh Windows PC. Complete Parts 1–3 once, then choose what you want to do.
+
+- [Run it in a browser or as a Windows desktop app](#part-4-run-the-app).
+- [Build a Windows installer or portable app](#part-5-build-the-windows-exe-files-optional).
+- [Build and install an Android APK](#part-6-build-and-install-the-android-apk-optional).
+
+To open PowerShell, press the **Windows key**, search for **PowerShell**, and open it. Paste one block of commands at a time and press **Enter**.
 
 ## What the app does
 
 - **Calendar and daily records:** select a date and work with that date's habits, study targets, notes, home tasks, and study sessions.
 - **Habit tracking:** track the built-in habits and add custom habits; see daily progress and streaks.
 - **Study time:** run a study stopwatch, see the selected day's saved study time, and reset that day's saved time when needed. On Android, the running timer can continue in a notification.
+- **Timers and alarms:** open **Time & Study** and choose **Timer** for a countdown or **Alarms** for one-time and repeating alarms. A new alarm list starts with ten editable alarms that are switched off. Add more at any time. Choose a built-in tone, a phone alarm sound on Android, or an audio file up to 10 MB. Ringing alerts offer dismissal and a five-minute snooze.
+
+On Android, grant exact-alarm and notification access in **Time & Study → Alarms** to ring with the screen locked. The phone must be powered on. A system force-stop cancels Android scheduling until the app is opened again. On Windows and in the browser, keep Daily Tracker open and the device awake.
 - **Study targets and home tasks:** create and check off items for a particular day.
 - **Calendar and notes:** navigate dates, see habit and study-target progress, and create daily notes.
 - **Episode trackers:** track episodes and progress for supported trackers, including Misfits, PSIR, PYQ, and mock tests.
+- **Money workspace** has one monthly transaction list with an optional starting balance, quick expenses, Borrow & lend, Payment notes, an Interest calculator, and History. Use **More** for search, the Money calendar, and Money settings, including Money-only JSON backups and CSV, Excel, and PDF transaction exports. Clear transactions, people and loans, or activity history from their own screens, or reset the entire Money workspace in Money settings.
 - **Goals and countdown:** manage goals and a countdown.
 - **Quotes:** manage motivational quotes shown in the app.
-- **Backup and restore:** export or import app data. Backups are important because local data is not automatically uploaded to GitHub.
-- **Password recovery:** where a master password is configured, use its saved recovery pattern to reset it.
+- **Things to Remember:** keep errands, reminders, and notes in a list below Daily Home Tasks. Entries stay visible across dates. Check an item to remove it when finished. The list is separate from daily progress.
+- **Manage lists:** select **Manage** in Daily Study Targets, Daily Home Tasks, or Things to Remember to edit or delete entries. Select **Done** to hide those controls.
+- **Video walkthrough** opens from **Watch app tour** on the dashboard. Follow the recorded app actions with English narration, or jump to a chapter from the player.
+- **Episode notes and files:** select the folder icon beside any Tracker episode, paper, or custom item. Save notes and add, rename, open, copy, or delete attachments. When removing a tracker entry, its saved folder is archived by default. Find it in **Settings → Storage and Episode Library**.
+- **Local storage and transfer:** Windows can move tracker records and the Episode Library to a folder you choose. Android can move attachments to a device folder and keeps tracker records and notes in internal app storage. The first launch shows the current locations. Export both a tracker backup and an Episode Library backup for a full transfer between devices.
+- **Backup and restore:** open **Settings** to export or import a backup. An export includes tracker records, Things to Remember, Money, saved alarms, and uploaded sounds used by those alarms. Running timers, snoozes, Android ringtones, and App Limits are managed on the device. A legacy backup restores records without changing current alarms. Before import or reset, the app creates one local recovery copy. **Restore recovery copy** swaps that copy with the current records so you can recover from a mistaken restore.
+- **Protected notes and Money:** locked notes and password-protected Money records are encrypted in app storage and JSON backups. Existing locks migrate after successful authentication. Save the notes recovery code when it appears. A legacy recovery pattern still works when migrating an older password. Previous exports and historical backups keep their original format. CSV, Excel, and PDF exports are readable reports.
 - **Android app limits:** optionally select installed Android apps and set daily usage limits, allowed time windows, or both. Automatic blocking requires Android Usage Access and the Daily Tracker Accessibility service. When blocked, an app is sent back to Home; it is not force-stopped or uninstalled. This Android feature does not block Windows programs.
 
 Data is stored locally on the device/browser. Different devices do not automatically share data. Use the app's export/import functions to move a backup between devices.
 
-## Part 1: Install the tools (one time per computer)
+## Part 1: Install the tools
 
-Use a Windows 10/11 64-bit computer with an internet connection.
+Use an internet connection for the first setup.
 
-1. Install **Git for Windows** from <https://git-scm.com/download/win>. The normal installer choices are fine. If asked how Git should be used from the command line, choose the option that lets Git run from Command Prompt/PowerShell.
-2. Install **Node.js 22 LTS** from <https://nodejs.org/>. Download the LTS Windows installer and keep the default options. npm is installed together with Node.js.
-3. When both installers finish, close any open PowerShell or VS Code windows, then open a **new** PowerShell window. This makes Windows load the newly installed commands.
-
-4. Copy and paste these three lines into PowerShell, pressing Enter after each line:
+1. Install **Git for Windows**. Keep the default installer options. [Git for Windows download](https://git-scm.com/download/win)
+2. Install the **Node.js 24 LTS** Windows installer. Node.js 22 LTS also works. npm comes with Node.js. [Node.js downloads](https://nodejs.org/en/download)
+3. Close any open PowerShell windows and open a new one. Run these commands.
 
 ```powershell
 git --version
 node --version
-npm --version
+npm.cmd --version
 ```
 
-Each command should print a version number. If PowerShell says a command is not recognized, restart PowerShell; if that does not work, reinstall the named tool and restart the computer. Do not continue until Git, Node.js, and npm work.
+Each command should print a version number. If a command is missing, check that the tool installed and try again in a new PowerShell window.
 
-**Optional for writing/editing code:** install Visual Studio Code from <https://code.visualstudio.com/>. It is not required to run the app.
+## Part 2: Download the source code
 
-**Only if building Android:** also install Android Studio and JDK 21. Those are not needed for the browser or Windows EXE.
-
-## Part 2: Download the project from GitHub
-
-These commands download the project into a `daily-life-tracker` folder inside your Windows Documents folder. Copy and paste each line into PowerShell:
+Run these commands in PowerShell. They create a folder called **daily-life-tracker** inside your Windows user folder and open it in PowerShell.
 
 ```powershell
-Set-Location "$HOME\Documents"
+Set-Location -LiteralPath $env:USERPROFILE
 git clone https://github.com/hemugithub6329/daily-life-tracker.git
-Set-Location ".\daily-life-tracker"
+Set-Location -LiteralPath .\daily-life-tracker
+Get-Item -LiteralPath package.json
 ```
 
-When the command finishes, you are inside the project folder. This public repository can be downloaded without signing into GitHub. If Git reports that the folder already exists, do not clone it again into the same folder; instead open PowerShell and run:
-
-```powershell
-Set-Location "$HOME\Documents\daily-life-tracker"
-```
-
-### Optional: open the project in VS Code
-
-If you installed VS Code, run this while PowerShell is in the project folder:
-
-```powershell
-code .
-```
-
-If `code` is not recognized, open VS Code from the Start menu and choose **File → Open Folder**, then select `Documents\daily-life-tracker`. In VS Code, open **Terminal → New Terminal** to enter the commands below. The terminal must be in the folder containing `package.json`.
+If you already have a copy, open that folder instead. Seeing `package.json` confirms that you are in the project folder.
 
 ## Part 3: Install the project packages
 
-This is required once after cloning (and again only when project dependencies change). Make sure the PowerShell prompt is in the project folder, then run:
+Stay in the folder with `package.json` and run the command below. The first install can take a few minutes. Wait until PowerShell returns to its prompt before running the next command.
 
 ```powershell
-npm ci
+npm.cmd ci
 ```
 
-Wait for the command to finish and for the PowerShell prompt to return. It downloads the project's exact packages from `package-lock.json`; the first install may take several minutes. You need an internet connection. Do not close the window while it is installing.
-
-If it finishes and returns to the prompt, continue to Part 4. npm can print warning messages; a warning is not the same as a failed install. If it ends with `npm ERR!`, save the complete error message and resolve that before continuing. Do not delete `package-lock.json`.
-
-If `npm ci` reports that `package-lock.json` does not match `package.json`, stop and ask the project maintainer to update and commit the lock file.
-
-### Copy-and-paste first run for the Windows desktop app
-
-After Git and Node.js are installed and verified in Part 1, paste this whole block into PowerShell. The last command opens the app and stays running until you press **Ctrl+C**:
-
-```powershell
-Set-Location "$HOME\Documents"
-git clone https://github.com/hemugithub6329/daily-life-tracker.git
-Set-Location ".\daily-life-tracker"
-npm ci
-npm run electron:dev
-```
-
-For later runs, do not clone or reinstall packages again. Use the Part 4 **Run it again on another day** commands.
+This installs the versions listed in the project’s lock file. It is also the command to run again after the lock file changes.
 
 ## Part 4: Run the app
 
-### Run in a web browser
+Choose whichever view you want to open.
 
-From the project folder:
-
-```powershell
-npm run dev
-```
-
-Wait until PowerShell prints a local address, usually `http://localhost:5173`. Hold **Ctrl** and click the address, or copy it into Chrome/Edge. Keep the PowerShell window open while using the app. To stop it, click the PowerShell window, press **Ctrl+C**, then confirm if asked.
-
-### Run as a Windows desktop app
-
-Stop the browser server with **Ctrl+C** first if it is still running. In the project folder run:
+### In a browser
 
 ```powershell
-npm run electron:dev
+npm.cmd run dev
 ```
 
-This starts the development server and opens the Daily Tracker desktop window. Keep PowerShell open while the app runs. Close the app window, then press **Ctrl+C** in PowerShell to stop the development processes.
+Wait for PowerShell to print a local link, usually `http://localhost:5173`. Copy that link into your browser and press **Enter**. The Daily Tracker dashboard should open. Keep PowerShell running while you use the app. Press **Ctrl+C** in PowerShell to stop it.
 
-### Run it again on another day
+### As a Windows desktop app
 
-You do not need to clone or run `npm ci` again. Open PowerShell and run:
+Stop the browser development server with **Ctrl+C** if it is running. Then run the following command in the project folder.
 
 ```powershell
-Set-Location "$HOME\Documents\daily-life-tracker"
-npm run electron:dev
+npm.cmd run electron:dev
 ```
 
-Use `npm run dev` instead if you want the browser version. Keep the terminal open until finished using the app.
+A separate **Daily Tracker** window opens. On first launch, review the storage locations shown and select **Use this location** or choose a folder. When you finish, close the app window and press **Ctrl+C** in PowerShell to stop the development server.
+
+To run either view again later, open PowerShell and return to the folder before repeating the command for that view.
+
+```powershell
+Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'daily-life-tracker')
+```
+
+You can also run the automated tests from this same folder.
+
+```powershell
+npm.cmd test
+```
 
 ## Part 5: Build the Windows EXE files (optional)
 
-The Windows installer and portable EXE are created on the Windows computer. First make sure you completed Parts 1–3. From PowerShell in the project folder, run:
+Complete Parts 1–3, then run this in the project folder on Windows. Keep the internet connected for the first build while Electron Builder downloads its tools.
 
 ```powershell
-npm run dist:win
+npm.cmd run dist:win
 ```
 
-Wait for the build to finish and the prompt to return. It first builds the web app, then packages the installer and portable app. Open File Explorer and enter this folder path:
-
-```text
-release-new\
-```
-
-The configured output names are:
-
-- `Daily Tracker Setup 1.0.0.exe` — installer with Start Menu/desktop shortcut options.
-- `DailyTracker-Portable.exe` — portable Windows executable.
-
-Double-click the installer to install Daily Tracker, or double-click the portable EXE to run it without installing. Windows may show a SmartScreen warning because the packages are not code-signed. Only choose **Run anyway** if you built this project yourself and trust the source.
-
-To build only the portable version:
+When the build finishes, open the output folder.
 
 ```powershell
-npm run dist:portable
+Invoke-Item -LiteralPath .\release-new
+```
+
+Open **Daily Tracker Setup 1.6.1.exe** to install the app. **DailyTracker-Portable.exe** opens the portable app directly. You can also build the portable file by itself.
+
+```powershell
+npm.cmd run dist:portable
 ```
 
 ## Part 6: Build and install the Android APK (optional)
 
-Skip this part if you only need the browser or Windows version. Android builds require Android Studio, Android SDK Platform 36, and JDK 17 or newer. JDK 21 is the tested setup.
+Complete Parts 1–3 on your Windows PC first.
 
-1. Install Android Studio from <https://developer.android.com/studio>. In its setup wizard, allow it to install Android SDK tools.
-2. Open Android Studio. On the welcome screen choose **More Actions → SDK Manager** (or **Tools → SDK Manager** if a project is open).
-3. In **SDK Platforms**, select **Android 16.0 / API 36**. In **SDK Tools**, select Android SDK Build-Tools and Android SDK Platform-Tools. Click **Apply** and wait for installation to finish.
-4. Install a JDK 21 from a trusted distributor such as Eclipse Temurin: <https://adoptium.net/temurin/releases/?version=21>. Restart PowerShell after installation.
-5. In a new PowerShell window, set `JAVA_HOME` to the actual JDK installation folder. Example only—your installed folder may have a different name:
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21"
-```
-
-6. Point Gradle at the Android SDK installed by Android Studio. This is the usual Windows location; if Android Studio installed it somewhere else, replace the path with the SDK Location shown in SDK Manager:
+1. Install **Android Studio**, then open **SDK Manager** from the welcome screen’s **More Actions** menu. If you already have a project open, choose **Tools → SDK Manager**. [Android Studio download](https://developer.android.com/studio)
+2. Under **SDK Platforms**, select **Android 16 (API 36)**. Under **SDK Tools**, select **Android SDK Build-Tools** and **Android SDK Platform-Tools**. Click **Apply** and wait for the downloads. Keep the **Android SDK Location** shown in SDK Manager handy. [Capacitor Android environment setup](https://capacitorjs.com/docs/v8/getting-started/environment-setup#android-requirements)
+3. Install **JDK 21** if you need it. Find the JDK 21 folder in File Explorer. For example, a Temurin install is usually in `C:\Program Files\Eclipse Adoptium\`, inside a folder whose name starts with `jdk-21`. Use that folder path. [Temurin JDK 21 download](https://adoptium.net/temurin/releases/?version=21)
+4. Open PowerShell in the project folder. Run the block below and enter the two paths at the prompts. Java should show version 21, and the SDK check should print `True`. Use the same PowerShell window for the build. [How Gradle chooses its JDK](https://developer.android.com/build/jdks)
 
 ```powershell
-$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:JAVA_HOME = (Read-Host "Paste the JDK 21 folder path").Trim('"')
+$env:ANDROID_HOME = (Read-Host "Paste the Android SDK Location from SDK Manager").Trim('"')
+& (Join-Path $env:JAVA_HOME 'bin\java.exe') -version
+Test-Path -LiteralPath (Join-Path $env:ANDROID_HOME 'platforms\android-36')
 ```
 
-7. Check that Java is available, then go to the project directory:
+5. Build the web screens and sync them into the Android project.
 
 ```powershell
-java -version
-Set-Location "$HOME\Documents\daily-life-tracker"
+npm.cmd run mobile:build
 ```
 
-8. Build the web part and copy it into Android:
+When the sync finishes, run the Android tests and build the APK.
 
 ```powershell
-npm run mobile:build
+Set-Location -LiteralPath .\android
+.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 ```
 
-9. Run Android unit tests and build the APK:
+6. Wait for `BUILD SUCCESSFUL`. The next command opens the folder containing **app-release.apk**.
 
 ```powershell
-Set-Location ".\android"
-.\gradlew.bat testDebugUnitTest assembleRelease
+Invoke-Item -LiteralPath .\app\build\outputs\apk\release
 ```
 
-Wait until Gradle reports `BUILD SUCCESSFUL`. The APK is written to:
+7. Copy **app-release.apk** to your Android phone by USB or another file-transfer method. Open it from **Downloads** or **Files** on the phone and follow the same [Android install steps](#download-and-install).
 
-```text
-android\app\build\outputs\apk\release\app-release.apk
-```
-
-10. To install it on your phone, copy `app-release.apk` from the path above to the phone (USB file transfer or a trusted file-sharing method), open it in the phone's Files/Downloads app, and follow Android's install prompts. Android may ask you to allow that file manager to install unknown apps; only allow this for an APK you built from source you trust.
-
-**Important about updates:** the repository does not contain a release keystore. Without your own signing key configured, Gradle signs the APK with the standard debug key. This is for local testing and may not update an APK installed from a differently signed release. Android may require uninstalling the old app first, which can erase its local data; export a backup before uninstalling. To keep installing updates over time, securely back up and use the same private signing key each time.
+The APK is created at `android\app\build\outputs\apk\release\app-release.apk` relative to the project folder. From the project folder, `npm.cmd run mobile:apk` also builds the APK after you sync the web assets. A source build uses your local development signing key by default. Future in-place updates need the same signing key as the installed copy. Export both backups before replacing an app signed with a different key.
 
 ### Sign Android releases with your own private key
 
@@ -285,7 +250,7 @@ git push
 
 If GitHub asks you to sign in, finish authentication in the browser or Git Credential Manager; never put a password or access token in a Git command. Confirm the upload by refreshing the repository page.
 
-GitHub is for source code and instructions; it is not a substitute for exporting your personal app data or safely backing up an Android release keystore.
+Publish the ready Windows installer and Android APK as [GitHub release assets](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Attach both finished files to the release for the source tag and update the download links at the top of this README. Use the app’s own backups for personal records and the Episode Library.
 
 ## Project map
 
@@ -311,7 +276,7 @@ package-lock.json            Exact dependency versions for repeatable npm ci
 - **`npm ci` fails:** check the error and internet connection. If it mentions native build tools, run the install from a fresh PowerShell after Node.js installation. Do not delete the lock file without a reason.
 - **The browser page does not open:** make sure `npm run dev` is still running and use the exact URL printed in the terminal.
 - **Android says it cannot find Java:** set `$env:JAVA_HOME` to the real JDK installation folder and retry Gradle in that same PowerShell window.
-- **Android says the SDK is missing:** install Android SDK Platform 36 in Android Studio's SDK Manager. Open `android` in Android Studio once if you need it to create local SDK configuration.
+- **Android can’t find the SDK** check that `ANDROID_HOME` matches the path shown in SDK Manager and that Android SDK Platform 36 is installed.
 - **A phone refuses to update the installed APK:** Android only allows an in-place update when the APK uses the same signing key. Export app data before uninstalling an old build.
 - **A GitHub push is rejected:** inspect `git status` and `git remote -v`; authenticate with GitHub and make sure the target repository URL is correct.
 
@@ -323,13 +288,14 @@ No license has been selected for this project. Making the repository public lets
 
 | Command | What it does |
 | --- | --- |
-| `npm ci` | Installs exact JavaScript dependencies from the lock file |
-| `npm run dev` | Starts the browser development server |
-| `npm run build` | Builds the web assets into `dist\` |
-| `npm run electron:dev` | Runs the desktop app in development |
-| `npm run dist:win` | Builds the Windows installer and portable app |
-| `npm run dist:portable` | Builds the Windows portable app |
-| `npm run mobile:build` | Builds web assets and syncs them to Capacitor |
-| `npm run mobile:open` | Opens the Android project in Android Studio |
+| `npm.cmd ci` | Installs exact JavaScript dependencies from the lock file |
+| `npm.cmd run dev` | Starts the browser development server |
+| `npm.cmd run build` | Builds the web assets into `dist\` |
+| `npm.cmd run electron:dev` | Runs the desktop app in development |
+| `npm.cmd run dist:win` | Builds the Windows installer and portable app |
+| `npm.cmd run dist:portable` | Builds the Windows portable app |
+| `npm.cmd run mobile:build` | Builds web assets and syncs them to Capacitor |
+| `npm.cmd run mobile:open` | Opens the Android project in Android Studio |
 | `.\gradlew.bat testDebugUnitTest` | Runs Android unit tests (from `android\`) |
+| `npm.cmd test` | Runs backup, privacy, alarm, and ledger regression tests |
 | `.\gradlew.bat assembleRelease` | Builds Android APK (from `android\`) |

@@ -1,3 +1,4 @@
+import ModalDialog from './ModalDialog.jsx'
 import { useAppBackHandler } from '../utils/backNavigation.js'
 
 function DayActionModal({ date, onClose, onMoveToDay, onOpenNotes }) {
@@ -6,17 +7,10 @@ function DayActionModal({ date, onClose, onMoveToDay, onOpenNotes }) {
     return true
   }, true, 30)
 
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget) {
-      onClose()
-    }
-  }
+
 
   return (
-    <div 
-      className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-0 sm:p-4 animate-fade-in"
-      onClick={handleBackdropClick}
-    >
+    <ModalDialog open onClose={onClose} labelledBy="calendar-actions-title" dismissOnBackdrop className="items-center justify-center !p-0 sm:!p-4 open:flex">
       <div className="bg-white rounded-none sm:rounded-2xl shadow-2xl w-full h-dvh sm:h-auto sm:max-w-sm modal-enter overflow-hidden flex flex-col justify-center">
         {/* Header */}
         <div className="bg-gradient-to-r from-blue-500 to-indigo-500 p-5 text-center">
@@ -25,7 +19,7 @@ function DayActionModal({ date, onClose, onMoveToDay, onOpenNotes }) {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
           </div>
-          <h3 className="text-xl font-bold text-white mb-1">
+          <h3 id="calendar-actions-title" className="text-xl font-bold text-white mb-1">
             {date}
           </h3>
           <p className="text-white/80 text-sm">
@@ -96,7 +90,7 @@ function DayActionModal({ date, onClose, onMoveToDay, onOpenNotes }) {
           </button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   )
 }
 

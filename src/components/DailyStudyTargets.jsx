@@ -1,13 +1,24 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { ListItemActions, ListItemEditor, ManageButton } from './ListManageActions.jsx'
 import storage from '../utils/fileStorage.js'
 import { emit, STUDY_TARGETS_UPDATED } from '../utils/events.js'
 
 function DailyStudyTargets({ selectedDate }) {
   const [targets, setTargets] = useState([])
   const [newTarget, setNewTarget] = useState('')
+  const [managing, setManaging] = useState(false)
+  const [editing, setEditing] = useState(null)
+  const [saveError, setSaveError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const currentDate = useRef(selectedDate)
+  currentDate.current = selectedDate
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
+    setManaging(false)
+    setEditing(null)
+    setSaveError('')
     loadTargets()
   }, [selectedDate])
 
@@ -22,22 +33,42 @@ function DailyStudyTargets({ selectedDate }) {
 
   const loadTargets = async () => {
     setIsLoading(true)
-    const savedTargets = await storage.getStudyTargets(selectedDate)
-    setTargets(savedTargets || [])
-    setIsLoading(false)
+    try {
+      const saved = await storage.getStudyTargets(selectedDate)
+      if (selectedDate === currentDate.current) setTargets(saved || [])
+    } catch {
+      if (selectedDate === currentDate.current) setSaveError('Could not load study targets.')
+    } finally {
+      if (selectedDate === currentDate.current) setIsLoading(false)
+    }
   }
 
-  const saveTargets = async (newTargets) => {
-    await storage.saveStudyTargets(selectedDate, newTargets)
-    setTargets(newTargets)
-    emit(STUDY_TARGETS_UPDATED, { date: selectedDate, targets: newTargets })
+  const saveTargets = async (updated, onSuccess) => {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setSaveError('')
+    try {
+      const result = await storage.saveStudyTargets(selectedDate, updated)
+      if (result !== true) throw new Error('Save failed')
+      if (selectedDate === currentDate.current) {
+        setTargets(updated)
+        onSuccess?.()
+      }
+      emit(STUDY_TARGETS_UPDATED, { date: selectedDate, targets: updated })
+    } catch {
+      if (selectedDate === currentDate.current) setSaveError('Could not save the change. Try again.')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
   }
 
   const addTarget = () => {
     if (!newTarget.trim()) return
     
     const target = {
-      id: Date.now().toString(),
+      id: crypto.randomUUID(),
       text: newTarget.trim(),
       planned: true,
       completed: false,
@@ -45,15 +76,14 @@ function DailyStudyTargets({ selectedDate }) {
     }
     
     const updatedTargets = [...targets, target]
-    saveTargets(updatedTargets)
-    setNewTarget('')
+    void saveTargets(updatedTargets, () => setNewTarget(''))
   }
 
   const toggleTarget = (id) => {
     const updatedTargets = targets.map(t => 
       t.id === id ? { ...t, completed: !t.completed } : t
     )
-    saveTargets(updatedTargets)
+    void saveTargets(updatedTargets)
   }
 
   const deleteTarget = (id) => {
@@ -84,7 +114,7 @@ function DailyStudyTargets({ selectedDate }) {
 
   return (
     <div className="bg-white border-2 border-blue-200 rounded-2xl p-3 sm:p-6 shadow-xl hover:shadow-2xl transition-all">
-      <div className="flex items-center justify-between mb-2 sm:mb-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 sm:mb-4">
         <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
           <svg className="w-5 h-5 sm:w-6 sm:h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
@@ -92,6 +122,7 @@ function DailyStudyTargets({ selectedDate }) {
           Daily Study Targets
         </h2>
 
+        <div className="flex items-center gap-1 sm:gap-2">
         {/* Progress Summary */}
         {targets.length > 0 && (
           <div className="flex items-center gap-2">
@@ -107,21 +138,28 @@ function DailyStudyTargets({ selectedDate }) {
             </div>
           </div>
         )}
+          <ManageButton disabled={saving} active={managing} label="study targets" onClick={() => {
+            setManaging(!managing)
+            setEditing(null)
+          }} />
+        </div>
       </div>
+      {saveError && <p role="alert" className="mb-2 text-sm text-rose-700">{saveError}</p>}
 
       {/* Add New Target */}
       <div className="flex gap-2 mb-3 sm:mb-4 p-2 sm:p-3 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl border-2 border-blue-200 shadow-md">
         <input
           type="text"
           value={newTarget}
+          disabled={saving}
           onChange={(e) => setNewTarget(e.target.value)}
           onKeyPress={(e) => e.key === 'Enter' && addTarget()}
           placeholder="e.g., Complete 3 chapters of History, Solve 50 MCQs..."
-          className="flex-1 px-2 sm:px-3 py-2 border-2 border-blue-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm"
+          className="min-w-0 flex-1 px-2 sm:px-3 py-2 border-2 border-blue-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm"
         />
         <button
-          onClick={addTarget}
-          disabled={!newTarget.trim()}
+          onClick={addTarget} aria-label="Add study target"
+          disabled={saving || !newTarget.trim()}
           className="px-3 sm:px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-500 text-white font-semibold rounded-xl hover:from-blue-600 hover:to-indigo-600 transition-all shadow-lg hover:shadow-xl text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed active:scale-95"
         >
           <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -152,6 +190,9 @@ function DailyStudyTargets({ selectedDate }) {
             >
               <button
                 onClick={() => toggleTarget(target.id)}
+                aria-pressed={target.completed}
+                disabled={saving}
+                aria-label={(target.completed ? "Mark incomplete: " : "Complete: ") + target.text}
                 className={`flex-shrink-0 w-8 h-8 sm:w-6 sm:h-6 rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 shadow-sm ${
                   target.completed
                     ? 'bg-emerald-500 border-emerald-500 shadow-md'
@@ -165,20 +206,22 @@ function DailyStudyTargets({ selectedDate }) {
                 )}
               </button>
 
-              <span className={`flex-1 text-xs sm:text-sm font-medium ${
+              {managing && editing?.id === target.id ? (
+                <ListItemEditor label="study target" value={editing.text}
+                  onChange={text => setEditing({ ...editing, text })} onCancel={() => setEditing(null)}
+                  disabled={saving} onSave={text => void saveTargets(
+                    targets.map(item => item.id === target.id ? { ...item, text } : item), () => setEditing(null)
+                  )} />
+              ) : (<>
+              <span className={`min-w-0 flex-1 break-words text-xs sm:text-sm font-medium ${
                 target.completed ? 'text-slate-500 line-through' : 'text-slate-700'
               }`}>
                 {target.text}
               </span>
 
-              <button
-                onClick={() => deleteTarget(target.id)}
-                className="text-slate-400 hover:text-red-500 transition-colors p-1 active:scale-95"
-              >
-                <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                </svg>
-              </button>
+              {managing && <ListItemActions disabled={saving} label="study target" text={target.text}
+                onEdit={() => setEditing(target)} onDelete={() => deleteTarget(target.id)} />}
+              </>)}
             </div>
           ))
         )}

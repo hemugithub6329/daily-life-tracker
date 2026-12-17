@@ -1,4 +1,4 @@
-import { format, startOfWeek, addDays, isSameDay, parseISO, subDays } from 'date-fns'
+import { format, startOfWeek, addDays, parseISO, subDays, differenceInCalendarDays, isValid } from 'date-fns'
 
 export const formatDate = (date) => {
   return format(date, 'yyyy-MM-dd')
@@ -17,20 +17,19 @@ export const getDaysInWeek = (date) => {
   return Array.from({ length: 7 }, (_, i) => addDays(start, i))
 }
 
-export const calculateCountdown = (targetDate) => {
+export const calculateCountdown = (targetDate, now = new Date()) => {
   if (!targetDate) return { days: 0, message: 'No target date set' }
   
   const target = parseISO(targetDate)
-  const now = new Date()
-  const diffTime = target - now
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+  if (!isValid(target)) return { days: 0, message: 'Invalid target date' }
+  const diffDays = differenceInCalendarDays(target, now)
   
   if (diffDays < 0) {
-    return { days: Math.abs(diffDays), message: 'days overdue' }
+    return { days: Math.abs(diffDays), overdue: true, message: diffDays === -1 ? 'day overdue' : 'days overdue' }
   } else if (diffDays === 0) {
     return { days: 0, message: 'Today is the day!' }
   } else {
-    return { days: diffDays, message: 'days remaining' }
+    return { days: diffDays, message: diffDays === 1 ? 'day remaining' : 'days remaining' }
   }
 }
 
@@ -45,67 +44,38 @@ export const getHabitCompletionColor = (completed, total) => {
   return 'bg-red-200'
 }
 
-// Calculate progress for a given day
-export const calculateProgress = (habits, customHabits) => {
-  // habits is object {habitName: boolean}
-  // customHabits is array [{text, status}]
-  const fixedCompleted = Object.values(habits).filter(Boolean).length
-  const customCompleted = customHabits.filter(h => h.status === 'completed').length
-  const totalCompleted = fixedCompleted + customCompleted
-  const totalHabits = Object.keys(habits).length + customHabits.length
-  
-  return totalHabits > 0 ? (totalCompleted / totalHabits) * 100 : 0
+export function fixedHabitsForDay(saved, template, useTemplate) {
+  if (!useTemplate && saved) return saved
+  return Object.fromEntries(template.map(name => [name, saved?.[name] === true]))
 }
 
-// Calculate streak of consecutive 100% days
-export const calculateStreak = (allData, fixedHabitsList) => {
-  if (!allData || Object.keys(allData).length === 0) return 0
-  
-  const today = new Date()
+export function habitStats(habits = {}, customHabits = []) {
+  const fixedCompleted = Object.values(habits).filter(Boolean).length
+  const customCompleted = customHabits.filter(h => h.status === 'completed').length
+  const completed = fixedCompleted + customCompleted
+  const total = Object.keys(habits).length + customHabits.length
+  return { completed, total, percentage: total ? Math.round(completed / total * 100) : 0 }
+}
+
+export const calculateProgress = (habits, customHabits) => habitStats(habits, customHabits).percentage
+
+export function dailyProgress(day, todayHabits) {
+  const { completed, total } = habitStats(todayHabits ?? day?.habits, day?.customHabits)
+  const targets = day?.studyTargets ?? []
+  const combinedTotal = total + targets.length
+  return combinedTotal ? Math.round((completed + targets.filter(target => target.completed).length) / combinedTotal * 100) : 0
+}
+
+// An incomplete current day can still be finished. Earlier days must be consecutive.
+export const calculateStreak = (allData, fixedHabitsList, today = new Date()) => {
   let streak = 0
-  let skippedToday = false
-  
-  for (let i = 0; i < 365; i++) {
-    const checkDate = subDays(today, i)
-    const dateKey = formatDate(checkDate)
-    const dayData = allData[dateKey]
-    
-    // If no data for this date
-    if (!dayData) {
-      // Skip today if it has no data (user hasn't tracked yet)
-      if (i === 0) {
-        skippedToday = true
-        continue
-      }
-      break
-    }
-    
-    const habits = dayData.habits || {}
-    const customHabits = dayData.customHabits || []
-    
-    // Calculate completion
-    const fixedCompleted = Object.values(habits).filter(Boolean).length
-    const customCompleted = customHabits.filter(h => h.status === 'completed').length
-    const totalCompleted = fixedCompleted + customCompleted
-    const totalHabits = Object.keys(habits).length + customHabits.length
-    
-    if (totalHabits === 0) {
-      if (i === 0 || skippedToday) continue
-      break
-    }
-    
-    const percentage = (totalCompleted / totalHabits) * 100
-    
-    if (percentage === 100) {
-      streak++
-    } else if (i === 0 || (i === 1 && skippedToday)) {
-      // Don't break for today if incomplete (give them time)
-      continue
-    } else {
-      break
-    }
+  for (let offset = 0; offset <= Object.keys(allData || {}).length; offset++) {
+    const day = allData?.[formatDate(subDays(today, offset))]
+    const habits = offset === 0 ? fixedHabitsForDay(day?.habits, fixedHabitsList || [], Boolean(fixedHabitsList)) : day?.habits
+    const { completed, total } = habitStats(habits, day?.customHabits)
+    if (total > 0 && completed === total) streak++
+    else if (offset > 0) break
   }
-  
   return streak
 }
 

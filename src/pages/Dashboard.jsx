@@ -1,27 +1,33 @@
-import { useState, useEffect, useRef } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import Header from '../components/Header.jsx'
 import MobileBottomNav from '../components/MobileBottomNav.jsx'
 import CountdownPanel from '../components/CountdownPanel.jsx'
 import HabitTracker from '../components/HabitTracker.jsx'
-import WeeklyChart from '../components/WeeklyChart.jsx'
 import DailyNotesCalendar from '../components/DailyNotesCalendar.jsx'
 import QuotesModal from '../components/QuotesModal.jsx'
 import DailyQuote from '../components/DailyQuote.jsx'
-import EpisodesTrackerModal from '../components/EpisodesTrackerModal.jsx'
 import NoteDetailModal from '../components/NoteDetailModal.jsx'
 import DailyStudyTargets from '../components/DailyStudyTargets.jsx'
 import DailyHomeTasks from '../components/DailyHomeTasks.jsx'
+import ThingsToRemember from '../components/ThingsToRemember.jsx'
 import RealTimeClock from '../components/RealTimeClock.jsx'
+import TimeAlarmsPanel from '../features/alarms/TimeAlarmsPanel.jsx'
 import GoalsTracker from '../components/GoalsTracker.jsx'
-import AppLimitsModal from '../components/AppLimitsModal.jsx'
+import TrackerSettings from '../components/TrackerSettings.jsx'
+import WalkthroughDialog from '../features/walkthrough/WalkthroughDialog.jsx'
+import { needsStorageSetup, StorageSetup } from '../components/LibraryStorageSettings.jsx'
+import ModalDialog from '../components/ModalDialog.jsx'
 import storage from '../utils/fileStorage.js'
-import { formatDate, getToday, calculateStreak, calculateProgress } from '../utils/dateUtils.js'
+import { getToday, calculateStreak, dailyProgress, fixedHabitsForDay } from '../utils/dateUtils.js'
 import { EVENTS, on } from '../utils/events.js'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
-import { Share } from '@capacitor/share'
-import { Filesystem, Directory } from '@capacitor/filesystem'
 import { handleAppBack, useAppBackHandler } from '../utils/backNavigation.js'
+
+const EpisodesTrackerModal = lazy(() => import('../components/EpisodesTrackerModal.jsx'))
+const AppLimitsModal = lazy(() => import('../components/AppLimitsModal.jsx'))
+const PFLSWorkspace = lazy(() => import('../features/pfls/PFLSWorkspace.jsx'))
+const loadingFeature = <p role="status" className="p-6 text-slate-700">Loading…</p>
 
 const DEFAULT_FIXED_HABITS = [
   "Practicing Aptitude",
@@ -41,17 +47,22 @@ const DEFAULT_QUOTES = [
   "Stay focused, stay determined"
 ]
 
+const DEFAULT_TIME_QUOTE = 'Time wasted is life wasted. Your future self is watching.'
+
 function Dashboard() {
   // Core data state
   const [fixedHabits, setFixedHabits] = useState(DEFAULT_FIXED_HABITS)
   const [quotes, setQuotes] = useState(DEFAULT_QUOTES)
+  const [timeQuote, setTimeQuote] = useState(DEFAULT_TIME_QUOTE)
   const [isLoading, setIsLoading] = useState(true)
+  const [storageError, setStorageError] = useState('')
   
   // Date and progress tracking
   const [selectedDate, setSelectedDate] = useState(getToday())
   const [selectedDateProgress, setSelectedDateProgress] = useState(0)
   const [currentStreak, setCurrentStreak] = useState(0)
   const lastCalendarDate = useRef(getToday())
+  const viewedDate = useRef(selectedDate)
   
   // Quote management
   const [quoteChangeTrigger, setQuoteChangeTrigger] = useState(0)
@@ -59,12 +70,20 @@ function Dashboard() {
   
   // Modal states
   const [showQuotesModal, setShowQuotesModal] = useState(false)
+  const [showClockStudy, setShowClockStudy] = useState(false)
+  const [timeView, setTimeView] = useState('Study')
   const [showDailyNotesModal, setShowDailyNotesModal] = useState(false)
   const [showMisfitsModal, setShowMisfitsModal] = useState(false)
+  const [showPFLS, setShowPFLS] = useState(false)
   const [showGoalsModal, setShowGoalsModal] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
+  const [showWalkthrough, setShowWalkthrough] = useState(false)
+  const [showStorageSetup, setShowStorageSetup] = useState(needsStorageSetup)
   const [showAppLimits, setShowAppLimits] = useState(false)
   const [showNoteDetail, setShowNoteDetail] = useState(null)
   const [selectedNoteDate, setSelectedNoteDate] = useState(null)
+
+  useEffect(() => on(EVENTS.QUOTES_UPDATED, setQuotes), [])
 
   // Initial load sequence
   useEffect(() => {
@@ -80,17 +99,20 @@ function Dashboard() {
         }
         
         // Initialize quotes
-        if (!data.quotes || data.quotes.length === 0) {
+        if (!Array.isArray(data.quotes)) {
           await storage.saveQuotes(DEFAULT_QUOTES)
         } else {
           setQuotes(data.quotes)
         }
+        setTimeQuote(typeof data.timeQuote === 'string' && data.timeQuote.trim()
+          ? data.timeQuote
+          : DEFAULT_TIME_QUOTE)
         
         // Calculate initial progress and streak
         await recalculateMetrics(data)
       } catch (error) {
         console.error('Error initializing data:', error)
-        // Use default values if storage fails
+        setStorageError('Could not read saved records. Check the active storage location and reopen Daily Tracker.')
         setFixedHabits(DEFAULT_FIXED_HABITS)
         setQuotes(DEFAULT_QUOTES)
       } finally {
@@ -112,19 +134,25 @@ function Dashboard() {
 
   // Listen for habit updates to recalculate metrics and trigger quote change
   useEffect(() => {
-    const unsubscribe = on(EVENTS.HABITS_UPDATED, async (payload) => {
-      const data = await storage.getAll()
-      await recalculateMetrics(data)
-      // Trigger quote change on habit update
+    let active = true
+    let revision = 0
+    const refreshMetrics = async () => {
+      const request = ++revision
+      try {
+        const data = await storage.getAll()
+        if (active && request === revision) recalculateMetrics(data, selectedDate)
+      } catch (error) {
+        if (active && request === revision) setStorageError('Could not read saved progress.')
+        console.error('Could not load progress:', error)
+      }
+    }
+    const handleProgressChange = () => {
+      void refreshMetrics()
       setQuoteChangeTrigger(prev => prev + 1)
-    })
-    
-    const unsubStudyTargets = on(EVENTS.STUDY_TARGETS_UPDATED, async (payload) => {
-      const data = await storage.getAll()
-      await recalculateMetrics(data)
-      // Trigger quote change on study target update
-      setQuoteChangeTrigger(prev => prev + 1)
-    })
+    }
+    void refreshMetrics()
+    const unsubscribe = on(EVENTS.HABITS_UPDATED, handleProgressChange)
+    const unsubStudyTargets = on(EVENTS.STUDY_TARGETS_UPDATED, handleProgressChange)
 
     const unsubNotes = on(EVENTS.NOTES_UPDATED, async (payload) => {
       // Trigger quote change on notes update
@@ -142,6 +170,7 @@ function Dashboard() {
     })
     
     return () => {
+      active = false
       unsubscribe()
       unsubStudyTargets()
       unsubNotes()
@@ -151,16 +180,15 @@ function Dashboard() {
   }, [fixedHabits, selectedDate])
 
   useEffect(() => {
-    const refreshCalendarDate = async () => {
+    const refreshCalendarDate = () => {
       const today = getToday()
       if (today === lastCalendarDate.current) return
 
       const previousToday = lastCalendarDate.current
       lastCalendarDate.current = today
       if (selectedDate === previousToday) {
+        viewedDate.current = today
         setSelectedDate(today)
-        const data = await storage.getAll()
-        await recalculateMetrics(data, today)
       }
     }
 
@@ -173,109 +201,16 @@ function Dashboard() {
   }, [fixedHabits, selectedDate])
 
   // Recalculate progress and streak
-  const recalculateMetrics = async (data, date = selectedDate) => {
-    const selectedDayData = data[date] || {}
-    const habits = selectedDayData.habits || {}
-    const customHabits = selectedDayData.customHabits || []
-
-    const progress = calculateProgress(habits, customHabits)
-    setSelectedDateProgress(progress)
-
-    const streak = calculateStreak(data, fixedHabits)
-    setCurrentStreak(streak)
+  const recalculateMetrics = (data, date = selectedDate) => {
+    if (viewedDate.current !== date) return
+    const template = data.fixedHabitsList ?? fixedHabits
+    const day = data[date]
+    const currentHabits = date === getToday() ? fixedHabitsForDay(day?.habits, template, true) : undefined
+    setSelectedDateProgress(dailyProgress(day, currentHabits))
+    setCurrentStreak(calculateStreak(data, template))
   }
 
-  const handleReset = async () => {
-    if (confirm('Are you sure you want to reset all data? This cannot be undone.')) {
-      await storage.clearAll()
-      window.location.reload()
-    }
-  }
-
-  const handleExport = async () => {
-    try {
-      const data = await storage.getAll()
-      const dataStr = JSON.stringify(data, null, 2)
-      const fileName = `daily-tracker-backup-${new Date().toISOString().split('T')[0]}.json`
-
-      if (Capacitor.isNativePlatform()) {
-        const filePath = `backups/${fileName}`
-        await Filesystem.writeFile({
-          path: filePath,
-          data: dataStr,
-          directory: Directory.Cache,
-          encoding: 'utf8',
-          recursive: true
-        })
-        const { uri } = await Filesystem.getUri({
-          path: filePath,
-          directory: Directory.Cache
-        })
-        await Share.share({
-          title: 'Daily Tracker Backup',
-          text: 'Save this JSON backup file so you can import your data on another device.',
-          files: [uri],
-          dialogTitle: 'Save backup file'
-        })
-        alert('Backup shared. Choose a destination such as Files or Drive to keep it for later.')
-      } else {
-        const dataBlob = new Blob([dataStr], { type: 'application/json' })
-        const url = URL.createObjectURL(dataBlob)
-        const link = document.createElement('a')
-        link.href = url
-        link.download = fileName
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
-        alert('Data exported successfully! Save this file to import later.')
-      }
-    } catch (error) {
-      console.error('Export failed:', error)
-      alert('Export failed. Please try again.')
-    }
-  }
-
-  const handleImport = async () => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = 'application/json,.json'
-    input.setAttribute('aria-label', 'Choose Daily Tracker backup file')
-    input.style.position = 'fixed'
-    input.style.left = '-10000px'
-    document.body.appendChild(input)
-
-    input.onchange = async () => {
-      const file = input.files?.[0]
-      input.remove()
-      if (!file) return
-      
-      try {
-        const text = await new Promise((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(reader.result)
-          reader.onerror = () => reject(reader.error || new Error('Unable to read the selected backup file.'))
-          reader.readAsText(file)
-        })
-        const data = JSON.parse(text)
-        if (!data || typeof data !== 'object' || Array.isArray(data)) {
-          throw new Error('The selected file is not a Daily Tracker backup.')
-        }
-        
-        if (confirm('This will replace all current data with the imported data. Are you sure?')) {
-          await storage.saveAll(data)
-          alert('Data imported successfully! Page will reload.')
-          window.location.reload()
-        }
-      } catch (error) {
-        console.error('Import failed:', error)
-        alert(`Import failed: ${error.message || 'Please check the backup file.'}`)
-      }
-    }
-
-    input.oncancel = () => input.remove()
-    input.click()
-  }
+  const handleOpenQuotes = () => setShowQuotesModal(true)
 
   const handleDailyNotesClick = () => {
     setShowDailyNotesModal(true)
@@ -295,11 +230,14 @@ function Dashboard() {
 
   const handleDashboardBack = () => {
     if (showAppLimits) setShowAppLimits(false)
+    else if (showSettings) setShowSettings(false)
     else if (showNoteDetail) handleNoteDetailClose()
     else if (showDailyNotesModal) setShowDailyNotesModal(false)
     else if (showQuotesModal) setShowQuotesModal(false)
+    else if (showClockStudy) setShowClockStudy(false)
     else if (showMisfitsModal) setShowMisfitsModal(false)
     else if (showGoalsModal) setShowGoalsModal(false)
+    else if (showPFLS) setShowPFLS(false)
     else return false
     return true
   }
@@ -333,16 +271,21 @@ function Dashboard() {
     }
   }, [])
 
-  const handleViewingDateChange = async (date) => {
+  const handleViewingDateChange = (date) => {
+    viewedDate.current = date
     setSelectedDate(date)
-    const data = await storage.getAll()
-    await recalculateMetrics(data, date)
   }
 
   const handleQuotesChange = (newQuotes) => {
     setQuotes(newQuotes)
     setQuoteChangeTrigger(prev => prev + 1)
     setUsedQuotes([]) // Reset used quotes when list changes
+  }
+
+  const handleTimeQuoteSave = async (quote) => {
+    const result = await storage.updateData(data => { data.timeQuote = quote })
+    if (result !== true) throw new Error('Your time reminder could not be saved.')
+    setTimeQuote(quote)
   }
 
   const handleMoveToDayFromCalendar = (date) => {
@@ -358,23 +301,38 @@ function Dashboard() {
     )
   }
 
-  const isFeatureOpen = showQuotesModal || showDailyNotesModal || showMisfitsModal || showGoalsModal || showAppLimits || showNoteDetail
+  if (showPFLS) {
+    return <Suspense fallback={loadingFeature}><PFLSWorkspace onClose={() => setShowPFLS(false)} /></Suspense>
+  }
+
+  const isFeatureOpen = showQuotesModal || showDailyNotesModal || showMisfitsModal || showGoalsModal ||
+    showAppLimits || showNoteDetail || showClockStudy || showSettings || showStorageSetup || showWalkthrough
 
   return (
     <div className="min-h-screen p-2 sm:p-3 md:p-4 pb-20 sm:pb-8 safe-area-bottom">
       <div className="container mx-auto px-2 sm:px-3 md:px-4 max-w-6xl">
         {/* Header with 5 Action Buttons */}
         <Header 
-          onQuotesClick={() => setShowQuotesModal(true)}
+          onClockStudyClick={() => setShowClockStudy(true)}
           onDailyNotesClick={handleDailyNotesClick}
           onMisfitsClick={() => setShowMisfitsModal(true)}
+          onPFLSClick={() => setShowPFLS(true)}
           onGoalsClick={() => setShowGoalsModal(true)}
-          onResetClick={handleReset}
-          onExportClick={handleExport}
-          onImportClick={handleImport}
+          onSettingsClick={() => setShowSettings(true)}
           selectedDate={selectedDate}
           streak={currentStreak}
         />
+        {storageError && <p role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{storageError}</p>}
+
+        <div className="mb-3 flex justify-end">
+          <button type="button" onClick={() => setShowWalkthrough(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 text-sm font-semibold text-indigo-800 shadow-sm hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">
+            <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+            </svg>
+            Watch app tour
+          </button>
+        </div>
 
         {/* Daily Quote Card */}
         <div className="max-w-4xl mx-auto mb-2 sm:mb-4">
@@ -383,6 +341,7 @@ function Dashboard() {
             changeTrigger={quoteChangeTrigger}
             usedQuotes={usedQuotes}
             setUsedQuotes={setUsedQuotes}
+            onManageQuotes={handleOpenQuotes}
           />
         </div>
 
@@ -403,52 +362,76 @@ function Dashboard() {
         </div>
 
         {/* Grid Layout for Main Cards - Mobile-first single column */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 md:gap-5 lg:gap-6">
-          {/* Row 1: Countdown + Habits + RealTime Clock */}
-          <div className="h-full">
+        <div className="grid grid-cols-1 items-start md:grid-cols-2 gap-3 sm:gap-4 md:gap-5 lg:gap-6">
+          {/* Row 1: Countdown + Habits */}
+          <div>
             <CountdownPanel />
           </div>
-          <div className="h-full md:col-span-1 lg:col-span-1">
+          <div>
             <HabitTracker 
               fixedHabits={fixedHabits} 
               selectedDate={selectedDate}
-              onDateChange={handleViewingDateChange}
               onFixedHabitsChange={setFixedHabits}
             />
           </div>
-          <div className="h-full hidden md:block lg:block">
-            <RealTimeClock selectedDate={selectedDate} />
-          </div>
-
           {/* Row 2: Study Targets */}
-          <div className="h-full col-span-1 md:col-span-2 lg:col-span-3">
+          <div className="h-full col-span-1 md:col-span-2">
             <DailyStudyTargets selectedDate={selectedDate} />
           </div>
 
           {/* Row 3: Home Tasks */}
-          <div id="home-tasks-section" className="h-full col-span-1 md:col-span-2 lg:col-span-3">
+          <div id="home-tasks-section" className="h-full col-span-1 md:col-span-2">
             <DailyHomeTasks selectedDate={selectedDate} />
           </div>
 
-          {/* Mobile-only RealTimeClock */}
-          <div className="h-full col-span-1 md:hidden">
-            <RealTimeClock selectedDate={selectedDate} />
+          <div className="col-span-1 md:col-span-2">
+            <ThingsToRemember />
           </div>
         </div>
       </div>
 
+      <ModalDialog open={showClockStudy} onClose={() => setShowClockStudy(false)} labelledBy="time-study-title">
+            <section
+              className="mx-auto my-2 max-w-2xl rounded-2xl bg-white p-3 shadow-2xl sm:my-6 sm:p-5"
+            >
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 id="time-study-title" className="text-xl font-bold text-slate-800">Time &amp; Study</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowClockStudy(false)}
+                  aria-label="Close Time & Study"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-2xl text-slate-600 hover:bg-slate-100"
+                >
+                  ×
+                </button>
+              </div>
+              <div aria-label="Time and study tools" className="mb-4 flex gap-2">
+                {['Study', 'Timer', 'Alarms'].map(view => (
+                  <button key={view} type="button" aria-pressed={view === timeView}
+                    className={`rounded-lg px-4 py-2 text-sm font-semibold ${view === timeView ? 'bg-indigo-700 text-white' : 'bg-slate-100 text-slate-700'}`}
+                    onClick={() => setTimeView(view)}>{view}</button>
+                ))}
+              </div>
+              <div hidden={timeView !== 'Study'}>
+                <RealTimeClock selectedDate={selectedDate} quote={timeQuote} onQuoteSave={handleTimeQuoteSave} />
+              </div>
+              <div hidden={timeView === 'Study'}>
+                <TimeAlarmsPanel view={timeView} />
+              </div>
+            </section>
+      </ModalDialog>
+
       {/* Mobile Bottom Navigation */}
       {!isFeatureOpen && <MobileBottomNav
-        onQuotesClick={() => setShowQuotesModal(true)}
+        onClockStudyClick={() => setShowClockStudy(true)}
         onDailyNotesClick={handleDailyNotesClick}
         onMisfitsClick={() => setShowMisfitsModal(true)}
+        onPFLSClick={() => setShowPFLS(true)}
         onGoalsClick={() => setShowGoalsModal(true)}
-        onResetClick={handleReset}
-        onExportClick={handleExport}
-        onImportClick={handleImport}
-        onAppLimitsClick={Capacitor.getPlatform() === 'android' ? () => setShowAppLimits(true) : undefined}
-        streak={currentStreak}
+        onSettingsClick={() => setShowSettings(true)}
       />}
+
+      {showWalkthrough && <WalkthroughDialog onClose={() => setShowWalkthrough(false)} />}
 
       {/* Modals */}
       {showQuotesModal && (
@@ -460,9 +443,9 @@ function Dashboard() {
       )}
 
       {showMisfitsModal && (
-        <EpisodesTrackerModal 
+        <Suspense fallback={loadingFeature}><EpisodesTrackerModal
           onClose={() => setShowMisfitsModal(false)}
-        />
+        /></Suspense>
       )}
 
       {showDailyNotesModal && (
@@ -481,8 +464,18 @@ function Dashboard() {
         />
       )}
 
+      {showStorageSetup && <StorageSetup onClose={() => setShowStorageSetup(false)} />}
+
+      {showSettings && <TrackerSettings
+        onClose={() => setShowSettings(false)}
+        onAppLimits={Capacitor.getPlatform() === "android" ? () => {
+          setShowSettings(false)
+          setShowAppLimits(true)
+        } : undefined}
+      />}
+
       {showAppLimits && (
-        <AppLimitsModal onClose={() => setShowAppLimits(false)} />
+        <Suspense fallback={loadingFeature}><AppLimitsModal onClose={() => setShowAppLimits(false)} /></Suspense>
       )}
 
       {showNoteDetail && selectedNoteDate && (

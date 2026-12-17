@@ -1,391 +1,127 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import storage from '../utils/fileStorage.js'
 import { formatDisplayDate } from '../utils/dateUtils.js'
-import { emit, EVENTS, NOTES_UPDATED } from '../utils/events.js'
-import { verifyPassword, hashPassword } from '../utils/passwordUtils.js'
-import PasswordPromptModal from './PasswordPromptModal.jsx'
-import PasswordSetupModal from './PasswordSetupModal.jsx'
-import ChangePasswordModal from './ChangePasswordModal.jsx'
-import DeletePasswordModal from './DeletePasswordModal.jsx'
+import { emit, EVENTS } from '../utils/events.js'
 import { useAppBackHandler } from '../utils/backNavigation.js'
+import NoteSecurityDialog from '../features/notes/NoteSecurityDialog.jsx'
+import { createNoteProtection, openNote, readNoteRecord, readNoteSecurity, writeNote } from '../features/notes/notesVault.js'
+import ModalDialog from './ModalDialog.jsx'
 
-function NoteDetailModal({ date, onClose }) {
+export default function NoteDetailModal({ date, onClose }) {
   const [note, setNote] = useState('')
-  const [isSaving, setIsSaving] = useState(false)
-  const [isLocked, setIsLocked] = useState(false)
-  const [isGloballyLocked, setIsGloballyLocked] = useState(false)
-  const [isAuthenticated, setIsAuthenticated] = useState(false)
-  
-  // Master password state
-  const [masterPasswordHash, setMasterPasswordHash] = useState('')
-  const [masterPasswordHint, setMasterPasswordHint] = useState('')
-  const [recoveryPatternHash, setRecoveryPatternHash] = useState('')
-  
-  // Modals
-  const [showPasswordSetup, setShowPasswordSetup] = useState(false)
-  const [showPasswordPrompt, setShowPasswordPrompt] = useState(false)
-  const [showChangePassword, setShowChangePassword] = useState(false)
-  const [showDeletePassword, setShowDeletePassword] = useState(false)
+  const [savedNote, setSavedNote] = useState('')
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [security, setSecurity] = useState(null)
+  const [protectedNote, setProtectedNote] = useState(false)
+  const [key, setKey] = useState(null)
+  const [prompt, setPrompt] = useState(null)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
 
-  const handleBack = () => {
-    if (showDeletePassword) setShowDeletePassword(false)
-    else if (showChangePassword) setShowChangePassword(false)
-    else if (showPasswordSetup) setShowPasswordSetup(false)
+  useEffect(() => {
+    let active = true
+    storage.getAll().then(data => {
+      if (!active) return
+      const current = readNoteRecord(data, date)
+      setSecurity(readNoteSecurity(data))
+      setProtectedNote(current.locked)
+      if (current.locked) setPrompt('read')
+      else { setNote(current.text); setSavedNote(current.text) }
+    }).catch(failure => { if (active) setError(failure.message) })
+    return () => { active = false }
+  }, [date])
+
+  function close() {
+    if (saving) return
+    if (confirmDiscard) setConfirmDiscard(false)
+    else if (note !== savedNote) setConfirmDiscard(true)
     else onClose()
-    return true
   }
-  useAppBackHandler(handleBack, Boolean(date), 20)
+  useAppBackHandler(() => { close(); return true }, true, 20)
 
-  useEffect(() => {
-    if (date) {
-      loadNoteMetadata()
-    }
-  }, [date])
-
-  // Listen for undo/redo state restoration
-  useEffect(() => {
-    const handleStateRestored = () => {
-      if (date) {
-        loadNoteMetadata()
-      }
-    }
-    window.addEventListener('state-restored', handleStateRestored)
-    return () => window.removeEventListener('state-restored', handleStateRestored)
-  }, [date])
-
-  const loadNoteMetadata = async () => {
-    const metadata = await storage.getNotesMetadata(date)
-    const masterPassword = await storage.getMasterPassword()
-    
-    setNote(metadata.notes)
-    setIsLocked(metadata.isLocked)
-    setIsGloballyLocked(metadata.isGloballyLocked)
-    setMasterPasswordHash(masterPassword.hash)
-    setMasterPasswordHint(masterPassword.hint)
-    setRecoveryPatternHash(masterPassword.recoveryPatternHash)
-    
-    // If note is locked and master password exists, show password prompt
-    if (metadata.isLocked && masterPassword.hash) {
-      setShowPasswordPrompt(true)
-      setIsAuthenticated(false)
-    } else {
-      setIsAuthenticated(true)
-    }
-  }
-
-  const loadNote = async () => {
-    const savedNote = await storage.getNotes(date)
-    setNote(savedNote)
-  }
-
-  const handleSave = async () => {
-    // If note is being saved as empty and it's locked, unlock it
-    if ((!note || note.trim().length === 0) && isLocked) {
-      await storage.setNoteLocked(date, false)
-      setIsLocked(false)
-    }
-    
-    setIsSaving(true)
-    await storage.saveNotes(date, note)
-    emit(NOTES_UPDATED, { date, note })
-    setIsSaving(false)
-    onClose()
-  }
-
-  const handlePasswordSubmit = async (password) => {
-    const isValid = await verifyPassword(password, masterPasswordHash)
-    if (isValid) {
-      setIsAuthenticated(true)
-      setShowPasswordPrompt(false)
-      return { success: true }
-    }
-    return { success: false, error: 'Incorrect password' }
-  }
-
-  const handleProtectNote = async () => {
-    // Check if note has content
-    if (!note || note.trim().length === 0) {
-      alert('Please write some content in the note before locking it.')
-      return
-    }
-    
-    const masterPassword = await storage.getMasterPassword()
-    
-    if (!masterPassword.hash) {
-      // No master password exists, show setup modal
-      setShowPasswordSetup(true)
-    } else {
-      // Master password exists, just lock the note
-      await storage.saveNotes(date, note)
-      const success = await storage.setNoteLocked(date, true)
-      if (success) {
-        setIsLocked(true)
-        emit(NOTES_UPDATED, { date, note })
-      } else {
-        alert('Cannot lock an empty note.')
-      }
-    }
-  }
-
-  const handlePasswordSet = async (newPasswordHash, newHint, newRecoveryPatternHash) => {
-    await storage.setMasterPassword(newPasswordHash, newHint, newRecoveryPatternHash)
-    setMasterPasswordHash(newPasswordHash)
-    setMasterPasswordHint(newHint)
-    setRecoveryPatternHash(newRecoveryPatternHash)
-    setIsGloballyLocked(true)
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-    // Also lock the current note (only if it has content)
-    if (note && note.trim().length > 0) {
-      await storage.saveNotes(date, note)
-      const locked = await storage.setNoteLocked(date, true)
-      if (!locked) throw new Error('Could not lock the current note.')
-      setIsLocked(true)
-      emit(NOTES_UPDATED, { date, note })
-    }
-  }
-
-  const handlePatternSubmit = async (pattern) => {
-    const isValid = await verifyPassword(pattern.join(','), recoveryPatternHash)
-    return isValid
-      ? { success: true }
-      : { success: false, error: 'The recovery pattern is incorrect' }
-  }
-
-  const handleRecoverPassword = async (newPassword) => {
+  async function save(encryptionKey, done) {
+    setSaving(true)
+    setError('')
     try {
-      const newPasswordHash = await hashPassword(newPassword)
-      await storage.updateMasterPassword(newPasswordHash, masterPasswordHint)
-      await storage.setNoteLocked(date, false)
-      setMasterPasswordHash(newPasswordHash)
-      setIsLocked(false)
-      setIsAuthenticated(true)
-      setShowPasswordPrompt(false)
+      await writeNote(date, note, encryptionKey)
+      setSavedNote(note)
+      emit(EVENTS.NOTES_UPDATED, { date })
+      done()
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onAuthenticated(result) {
+    setSaving(true)
+    setError('')
+    try {
+      const text = prompt === 'read' ? await openNote(date, result.key) : note
+      if (prompt === 'protect') await writeNote(date, text, result.key)
+      if (prompt !== 'read') emit(EVENTS.NOTES_UPDATED, { date })
       emit(EVENTS.MASTER_PASSWORD_UPDATED)
-      return { success: true }
-    } catch (error) {
-      console.error('Could not reset the master password:', error)
-      return { success: false, error: 'Could not reset the master password. Please try again.' }
+      setSecurity(readNoteSecurity(await storage.getAll()))
+      setNote(text)
+      setSavedNote(text)
+      setKey(result.key)
+      setProtectedNote(true)
+      setPrompt(null)
+    } catch (failure) {
+      setError(failure.message)
+      if (prompt !== 'read') setPrompt(null)
+    } finally {
+      setSaving(false)
     }
   }
 
-  const handleUnlockNote = async () => {
-    await storage.setNoteLocked(date, false)
-    setIsLocked(false)
-  }
-
-  const handleChangePassword = async (oldPassword, newPassword, newHint) => {
-    const isOldPasswordValid = await verifyPassword(oldPassword, masterPasswordHash)
-    if (!isOldPasswordValid) {
-      return { success: false, error: 'Old password is incorrect' }
-    }
-    
-    const newPasswordHash = await hashPassword(newPassword)
-    await storage.updateMasterPassword(newPasswordHash, newHint)
-    setMasterPasswordHash(newPasswordHash)
-    setMasterPasswordHint(newHint)
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-    return { success: true }
-  }
-
-  const handleDeletePassword = async (currentPassword) => {
-    if (currentPassword) {
-      const isValid = await verifyPassword(currentPassword, masterPasswordHash)
-      if (!isValid) {
-        return { success: false, error: 'Incorrect password' }
-      }
-    }
-    
-    await storage.deleteMasterPassword()
-    setMasterPasswordHash('')
-    setMasterPasswordHint('')
-    setRecoveryPatternHash('')
-    setIsGloballyLocked(false)
-    setIsLocked(false)
-    emit(EVENTS.MASTER_PASSWORD_UPDATED)
-    return { success: true }
-  }
-
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget) {
-      onClose()
+  function toggleProtection() {
+    if (protectedNote) {
+      void save(null, () => setProtectedNote(false))
+    } else if (note.trim()) {
+      if (key) void save(key, () => setProtectedNote(true))
+      else setPrompt(security.configured ? 'protect' : 'create')
+    } else {
+      setError('Enter some text before protecting this note.')
     }
   }
 
-  if (!date) return null
-
-  // Show password prompt if note is locked and not authenticated
-  if (isLocked && !isAuthenticated && isGloballyLocked) {
-    return (
-      <>
-        <PasswordPromptModal
-          isOpen={showPasswordPrompt}
-          onClose={() => {
-            setShowPasswordPrompt(false)
-            onClose()
-          }}
-          onPasswordSubmit={handlePasswordSubmit}
-          onPatternSubmit={handlePatternSubmit}
-          onRecoverPassword={handleRecoverPassword}
-          title="This note is locked"
-          hint={masterPasswordHint}
-          recoveryPatternHash={recoveryPatternHash}
-        />
-      </>
-    )
+  if (prompt) {
+    return <NoteSecurityDialog initialMode={prompt === 'create' ? 'create' : 'unlock'} security={security}
+        onCreate={(password, hint) => createNoteProtection(date, note, password, hint)}
+        onFinish={onAuthenticated} externalError={error}
+        onClose={() => prompt === 'read' ? close() : setPrompt(null)} />
   }
 
   return (
-    <div 
-      className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-0 sm:p-4 animate-fade-in safe-area-top safe-area-bottom"
-      onClick={handleBackdropClick}
-    >
-      <div className="glass-card border border-slate-100 max-w-lg w-full h-dvh max-h-dvh sm:h-auto sm:max-h-[80vh] flex flex-col modal-enter overflow-hidden sm:my-8 rounded-none sm:rounded-xl">
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-blue-500 to-indigo-500 sm:rounded-t-xl">
-          <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-            </svg>
-            Notes for {formatDisplayDate(new Date(date))}
-            {isLocked && (
-              <span className="ml-2 px-2 py-1 bg-white/20 rounded-full text-xs flex items-center gap-1">
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-                Locked
-              </span>
-            )}
-          </h3>
-          <div className="flex items-center gap-1 sm:gap-2">
-            {/* Protect/Unlock button */}
-            <button
-              onClick={isLocked ? handleUnlockNote : handleProtectNote}
-              className="text-white/80 hover:text-white p-2 sm:p-1 rounded hover:bg-white/10 transition-colors min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0"
-              title={isLocked ? "Unlock note" : "Protect note"}
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {isLocked ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                )}
-              </svg>
-            </button>
-            
-            {/* Change master password button */}
-            {isGloballyLocked && (
-              <button
-                onClick={() => setShowChangePassword(true)}
-                className="text-white/80 hover:text-white p-2 sm:p-1 rounded hover:bg-white/10 transition-colors min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0"
-                title="Change master password"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                </svg>
-              </button>
-            )}
-            
-            {/* Delete master password button */}
-            {isGloballyLocked && (
-              <button
-                onClick={() => setShowDeletePassword(true)}
-                className="text-white/80 hover:text-white p-2 sm:p-1 rounded hover:bg-white/10 transition-colors min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0"
-                title="Delete master password"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                </svg>
-              </button>
-            )}
-            
-            <button 
-              onClick={onClose}
-              className="text-white/80 hover:text-white text-2xl"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-        
-        <div className="p-5 flex-1">
-          <textarea
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Write your notes here..."
-            className="input-field h-48 resize-none"
-          />
-        </div>
-        
-        <div className="p-5 border-t flex flex-col sm:flex-row gap-2 justify-between">
-          <button 
-            onClick={onClose}
-            className="btn-secondary flex items-center justify-center gap-2"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-            </svg>
-            Back to Calendar
+    <ModalDialog open onClose={close} labelledBy="note-title">
+      <section className="mx-auto max-w-2xl space-y-4 rounded-2xl bg-white p-4 shadow-xl sm:p-6">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold" id="note-title">Note for {formatDisplayDate(date)}</h2>
+          <button type="button" className="btn-secondary" onClick={toggleProtection} disabled={saving || !security}>
+            {protectedNote ? 'Remove this note’s lock' : 'Protect note'}
           </button>
-          <div className="flex gap-2">
-            <button 
-              onClick={onClose}
-              className="btn-secondary"
-            >
-              Cancel
-            </button>
-            <button 
-              onClick={handleSave}
-              disabled={isSaving}
-              className="btn-primary"
-            >
-              {isSaving ? 'Saving...' : 'Save'}
-            </button>
+        </header>
+        <label className="block text-sm font-medium">Daily note
+          <textarea value={note} onChange={event => setNote(event.target.value)} disabled={!security || saving}
+            placeholder="Write your notes here..." className="input-field mt-1 min-h-48 resize-y" />
+        </label>
+        {protectedNote && <p className="text-sm text-slate-600">This note is encrypted when saved.</p>}
+        {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+        {confirmDiscard && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <p className="text-sm font-semibold">Discard your unsaved changes?</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setConfirmDiscard(false)}>Keep editing</button>
+            <button type="button" className="btn-secondary" onClick={onClose}>Discard changes</button>
           </div>
+        </div>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" disabled={saving} onClick={close}>Back to Calendar</button>
+          <button type="button" className="btn-primary" disabled={!security || saving}
+            onClick={() => void save(protectedNote ? key : null, onClose)}>Save</button>
         </div>
-      </div>
-      
-      {/* Password Setup Modal */}
-      <PasswordSetupModal
-        isOpen={showPasswordSetup}
-        onClose={() => setShowPasswordSetup(false)}
-        onPasswordSet={handlePasswordSet}
-      />
-      
-      {/* Password Prompt Modal */}
-      <PasswordPromptModal
-        isOpen={showPasswordPrompt}
-        onClose={() => {
-          setShowPasswordPrompt(false)
-          onClose()
-        }}
-        onPasswordSubmit={handlePasswordSubmit}
-        onPatternSubmit={handlePatternSubmit}
-        onRecoverPassword={handleRecoverPassword}
-        title="This note is locked"
-        hint={masterPasswordHint}
-        recoveryPatternHash={recoveryPatternHash}
-      />
-      
-      {/* Change Password Modal */}
-      <ChangePasswordModal
-        isOpen={showChangePassword}
-        onClose={() => setShowChangePassword(false)}
-        onChangePassword={handleChangePassword}
-        currentHint={masterPasswordHint}
-        onDeletePassword={() => setShowDeletePassword(true)}
-        recoveryPatternHash={recoveryPatternHash}
-        onPatternSubmit={handlePatternSubmit}
-        onRecoverPassword={handleRecoverPassword}
-      />
-      
-      {/* Delete Password Modal */}
-      <DeletePasswordModal
-        isOpen={showDeletePassword}
-        onClose={() => setShowDeletePassword(false)}
-        onDeletePassword={handleDeletePassword}
-        requirePassword={true}
-      />
-    </div>
+      </section>
+    </ModalDialog>
   )
 }
-
-export default NoteDetailModal

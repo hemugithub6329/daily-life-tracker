@@ -1,25 +1,27 @@
 # Windows desktop build
 
-For full setup and troubleshooting—including installing Git/Node.js and cloning the project—see [README.md](./README.md).
+To install the app, use the [ready Windows download](./README.md#download-and-install). For Git, Node.js, and cloning steps, follow the [beginner setup guide](./README.md#run-or-build-it-yourself).
 
 ## Build on Windows
 
-Install Node.js 22 LTS, open PowerShell in the project folder (the folder containing `package.json`), then run:
+Install Node.js 22 or 24 LTS. Open PowerShell in the project folder containing `package.json` and run these commands.
 
 ```powershell
-npm ci
-npm run dist:win
+npm.cmd ci
+npm.cmd run dist:win
 ```
 
 The build output directory is `release-new\`:
 
-- `Daily Tracker Setup 1.0.0.exe` is the Windows installer.
+- `Daily Tracker Setup 1.6.1.exe` is the Windows installer.
 - `DailyTracker-Portable.exe` is the portable executable.
+
+For a signed Windows release, configure your signing certificate with Electron Builder and use `npx electron-builder --win nsis --publish never --config.forceCodeSigning=true` after building the web assets. This fails if signing is unavailable. The local installer can still be built without a certificate.
 
 To build only the portable app:
 
 ```powershell
-npm run dist:portable
+npm.cmd run dist:portable
 ```
 
-Generated executables are local build outputs and are intentionally excluded from GitHub. Build them again from source on the target computer.
+GitHub keeps installers under [Releases](https://github.com/hemugithub6329/daily-life-tracker/releases). Locally built executables go in `release-new\`.

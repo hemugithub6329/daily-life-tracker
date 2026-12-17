@@ -1,7 +1,12 @@
 import Dashboard from './pages/Dashboard.jsx'
+import { ClockAlarmsProvider } from './features/alarms/ClockAlarmsProvider.jsx'
 
 function App() {
-  return <Dashboard />
+  return (
+    <ClockAlarmsProvider>
+      <Dashboard />
+    </ClockAlarmsProvider>
+  )
 }
 
 export default App

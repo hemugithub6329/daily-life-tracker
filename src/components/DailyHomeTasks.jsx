@@ -1,13 +1,24 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { ListItemActions, ListItemEditor, ManageButton } from './ListManageActions.jsx'
 import storage from '../utils/fileStorage.js'
 import { emit, HOME_TASKS_UPDATED } from '../utils/events.js'
 
 function DailyHomeTasks({ selectedDate }) {
   const [tasks, setTasks] = useState([])
   const [newTask, setNewTask] = useState('')
+  const [managing, setManaging] = useState(false)
+  const [editing, setEditing] = useState(null)
+  const [saveError, setSaveError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const currentDate = useRef(selectedDate)
+  currentDate.current = selectedDate
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
+    setManaging(false)
+    setEditing(null)
+    setSaveError('')
     loadTasks()
   }, [selectedDate])
 
@@ -22,37 +33,56 @@ function DailyHomeTasks({ selectedDate }) {
 
   const loadTasks = async () => {
     setIsLoading(true)
-    const savedTasks = await storage.getHomeTasks(selectedDate)
-    setTasks(savedTasks || [])
-    setIsLoading(false)
+    try {
+      const saved = await storage.getHomeTasks(selectedDate)
+      if (selectedDate === currentDate.current) setTasks(saved || [])
+    } catch {
+      if (selectedDate === currentDate.current) setSaveError('Could not load home tasks.')
+    } finally {
+      if (selectedDate === currentDate.current) setIsLoading(false)
+    }
   }
 
-  const saveTasks = async (newTasks) => {
-    await storage.saveHomeTasks(selectedDate, newTasks)
-    setTasks(newTasks)
-    emit(HOME_TASKS_UPDATED, { date: selectedDate, tasks: newTasks })
+  const saveTasks = async (updated, onSuccess) => {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setSaveError('')
+    try {
+      const result = await storage.saveHomeTasks(selectedDate, updated)
+      if (result !== true) throw new Error('Save failed')
+      if (selectedDate === currentDate.current) {
+        setTasks(updated)
+        onSuccess?.()
+      }
+      emit(HOME_TASKS_UPDATED, { date: selectedDate, tasks: updated })
+    } catch {
+      if (selectedDate === currentDate.current) setSaveError('Could not save the change. Try again.')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
   }
 
   const addTask = () => {
     if (!newTask.trim()) return
     
     const task = {
-      id: Date.now().toString(),
+      id: crypto.randomUUID(),
       text: newTask.trim(),
       completed: false,
       createdAt: new Date().toISOString()
     }
     
     const updatedTasks = [...tasks, task]
-    saveTasks(updatedTasks)
-    setNewTask('')
+    void saveTasks(updatedTasks, () => setNewTask(''))
   }
 
   const toggleTask = (id) => {
     const updatedTasks = tasks.map(t => 
       t.id === id ? { ...t, completed: !t.completed } : t
     )
-    saveTasks(updatedTasks)
+    void saveTasks(updatedTasks)
   }
 
   const deleteTask = (id) => {
@@ -83,7 +113,7 @@ function DailyHomeTasks({ selectedDate }) {
 
   return (
     <div className="bg-white border-2 border-orange-200 rounded-2xl p-3 sm:p-6 shadow-xl hover:shadow-2xl transition-all">
-      <div className="flex items-center justify-between mb-2 sm:mb-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 sm:mb-4">
         <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
           <svg className="w-5 h-5 sm:w-6 sm:h-6 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
@@ -91,6 +121,7 @@ function DailyHomeTasks({ selectedDate }) {
           Daily Home Tasks
         </h2>
 
+        <div className="flex items-center gap-1 sm:gap-2">
         {/* Progress Summary */}
         {tasks.length > 0 && (
           <div className="flex items-center gap-2">
@@ -106,21 +137,28 @@ function DailyHomeTasks({ selectedDate }) {
             </div>
           </div>
         )}
+          <ManageButton disabled={saving} active={managing} label="home tasks" onClick={() => {
+            setManaging(!managing)
+            setEditing(null)
+          }} />
+        </div>
       </div>
+      {saveError && <p role="alert" className="mb-2 text-sm text-rose-700">{saveError}</p>}
 
       {/* Add New Task */}
       <div className="flex gap-2 mb-3 sm:mb-4 p-2 sm:p-3 bg-gradient-to-br from-orange-50 to-amber-50 rounded-xl border-2 border-orange-200 shadow-md">
         <input
           type="text"
           value={newTask}
+          disabled={saving}
           onChange={(e) => setNewTask(e.target.value)}
           onKeyPress={(e) => e.key === 'Enter' && addTask()}
           placeholder="e.g., Go to market, Buy groceries, Pay bills..."
-          className="flex-1 px-2 sm:px-3 py-2 border-2 border-orange-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500 text-xs sm:text-sm"
+          className="min-w-0 flex-1 px-2 sm:px-3 py-2 border-2 border-orange-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500 text-xs sm:text-sm"
         />
         <button
-          onClick={addTask}
-          disabled={!newTask.trim()}
+          onClick={addTask} aria-label="Add home task"
+          disabled={saving || !newTask.trim()}
           className="px-3 sm:px-4 py-2 bg-gradient-to-r from-orange-500 to-amber-500 text-white font-semibold rounded-xl hover:from-orange-600 hover:to-amber-600 transition-all shadow-lg hover:shadow-xl text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed active:scale-95"
         >
           <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -151,6 +189,9 @@ function DailyHomeTasks({ selectedDate }) {
             >
               <button
                 onClick={() => toggleTask(task.id)}
+                aria-pressed={task.completed}
+                disabled={saving}
+                aria-label={(task.completed ? "Mark incomplete: " : "Complete: ") + task.text}
                 className={`flex-shrink-0 w-8 h-8 sm:w-6 sm:h-6 rounded-xl border-2 flex items-center justify-center transition-all active:scale-95 shadow-sm ${
                   task.completed
                     ? 'bg-emerald-500 border-emerald-500 shadow-md'
@@ -164,20 +205,22 @@ function DailyHomeTasks({ selectedDate }) {
                 )}
               </button>
 
-              <span className={`flex-1 text-xs sm:text-sm font-medium ${
+              {managing && editing?.id === task.id ? (
+                <ListItemEditor label="home task" value={editing.text}
+                  onChange={text => setEditing({ ...editing, text })} onCancel={() => setEditing(null)}
+                  disabled={saving} onSave={text => void saveTasks(
+                    tasks.map(item => item.id === task.id ? { ...item, text } : item), () => setEditing(null)
+                  )} />
+              ) : (<>
+              <span className={`min-w-0 flex-1 break-words text-xs sm:text-sm font-medium ${
                 task.completed ? 'text-slate-500 line-through' : 'text-slate-700'
               }`}>
                 {task.text}
               </span>
 
-              <button
-                onClick={() => deleteTask(task.id)}
-                className="text-slate-400 hover:text-red-500 transition-colors p-1 active:scale-95"
-              >
-                <svg className="w-5 h-5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                </svg>
-              </button>
+              {managing && <ListItemActions disabled={saving} label="home task" text={task.text}
+                onEdit={() => setEditing(task)} onDelete={() => deleteTask(task.id)} />}
+              </>)}
             </div>
           ))
         )}

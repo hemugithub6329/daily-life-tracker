@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import ModalDialog from './ModalDialog.jsx'
+import { useRef, useState } from 'react'
 import storage from '../utils/fileStorage.js'
 import { emit, QUOTES_UPDATED } from '../utils/events.js'
 import { useAppBackHandler } from '../utils/backNavigation.js'
@@ -7,66 +8,68 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
   const [newQuote, setNewQuote] = useState('')
   const [editingIndex, setEditingIndex] = useState(null)
   const [editText, setEditText] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const inFlight = useRef(false)
   useAppBackHandler(() => {
-    onClose()
+    if (!saving) onClose()
     return true
   }, true, 10)
 
-  const handleAddQuote = async () => {
-    if (!newQuote.trim()) return
-    
-    const updatedQuotes = [...quotes, newQuote.trim()]
-    await storage.saveQuotes(updatedQuotes)
-    onQuotesChange(updatedQuotes)
-    setNewQuote('')
-    emit(QUOTES_UPDATED, updatedQuotes)
+  async function save(updated, onSuccess) {
+    if (inFlight.current) return
+    inFlight.current = true
+    setSaving(true)
+    setError('')
+    try {
+      if (await storage.saveQuotes(updated) !== true) throw new Error('Quote save failed')
+      onQuotesChange(updated)
+      onSuccess?.()
+      emit(QUOTES_UPDATED, updated)
+    } catch {
+      setError('Could not save the quote change. Try again.')
+    } finally {
+      inFlight.current = false
+      setSaving(false)
+    }
   }
 
-  const handleDeleteQuote = async (index) => {
-    const updatedQuotes = quotes.filter((_, i) => i !== index)
-    await storage.saveQuotes(updatedQuotes)
-    onQuotesChange(updatedQuotes)
-    emit(QUOTES_UPDATED, updatedQuotes)
+  const handleAddQuote = () => {
+    const text = newQuote.trim()
+    if (text) return save([...quotes, text], () => setNewQuote(''))
   }
+
+  const handleDeleteQuote = index => save(quotes.filter((_, i) => i !== index))
 
   const handleStartEdit = (index) => {
     setEditingIndex(index)
     setEditText(quotes[index])
   }
 
-  const handleSaveEdit = async () => {
-    if (!editText.trim()) return
-    
-    const updatedQuotes = quotes.map((q, i) => i === editingIndex ? editText.trim() : q)
-    await storage.saveQuotes(updatedQuotes)
-    onQuotesChange(updatedQuotes)
-    setEditingIndex(null)
-    setEditText('')
-    emit(QUOTES_UPDATED, updatedQuotes)
+  const handleSaveEdit = () => {
+    const text = editText.trim()
+    if (text) return save(quotes.map((quote, index) => index === editingIndex ? text : quote), () => {
+      setEditingIndex(null)
+      setEditText('')
+    })
   }
 
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget) {
-      onClose()
-    }
-  }
+
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 z-50 overflow-y-auto animate-fade-in safe-area-top safe-area-bottom"
-      onClick={handleBackdropClick}
-    >
+    <ModalDialog open onClose={() => { if (!saving) onClose() }} labelledBy="quotes-dialog-title" dismissOnBackdrop className="!p-0">
       <div className="min-h-dvh p-0 sm:min-h-0 sm:p-4 pb-safe">
-        <div className="bg-white rounded-none sm:rounded-xl shadow-2xl w-full min-h-dvh sm:min-h-0 max-w-2xl mx-auto modal-enter max-h-dvh sm:max-h-[80vh] flex flex-col border border-blue-200 sm:my-8">
+        <fieldset disabled={saving} className="min-w-0 bg-white rounded-none sm:rounded-xl shadow-2xl w-full min-h-dvh sm:min-h-0 max-w-2xl mx-auto modal-enter max-h-dvh sm:max-h-[80vh] flex flex-col border border-blue-200 sm:my-8">
+          {error && <p role="alert" className="order-1 p-3 text-sm text-rose-700">{error}</p>}
           <div className="p-4 border-b flex items-center justify-between bg-gradient-to-r from-blue-500 to-indigo-500 rounded-t-xl">
-            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+            <h2 id="quotes-dialog-title" className="text-lg font-semibold text-white flex items-center gap-2">
               <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
               </svg>
               Quotes Manager
-            </h3>
+            </h2>
             <button
-              onClick={onClose}
+              onClick={onClose} aria-label="Close quotes"
               className="text-white/80 hover:text-white text-2xl"
             >
               ×
@@ -80,7 +83,7 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
                 placeholder="Add new quote..."
                 value={newQuote}
                 onChange={(e) => setNewQuote(e.target.value)}
-                className="flex-1 px-3 py-2 border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none h-20 text-slate-700"
+                className="min-w-0 flex-1 px-3 py-2 border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none h-20 text-slate-700"
               />
               <button
                 onClick={handleAddQuote}
@@ -108,6 +111,8 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
                         <button
                           onClick={handleSaveEdit}
                           className="p-1.5 hover:bg-blue-100 rounded text-blue-600 transition-colors"
+                          title="Save quote"
+                          aria-label="Save quote"
                         >
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -116,6 +121,8 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
                         <button
                           onClick={() => setEditingIndex(null)}
                           className="p-1.5 hover:bg-red-100 rounded text-red-600 transition-colors"
+                          title="Cancel editing quote"
+                          aria-label="Cancel editing quote"
                         >
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -126,10 +133,12 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
                   ) : (
                     <>
                       <span className="flex-1 text-slate-700 text-sm font-medium">"{quote}"</span>
-                      <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex gap-1">
                         <button
                           onClick={() => handleStartEdit(index)}
                           className="p-1.5 hover:bg-blue-100 rounded text-blue-600 transition-colors"
+                          title="Edit quote"
+                          aria-label={`Edit quote ${index + 1}`}
                         >
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -138,6 +147,8 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
                         <button
                           onClick={() => handleDeleteQuote(index)}
                           className="p-1.5 hover:bg-red-100 rounded text-red-600 transition-colors"
+                          title="Delete quote"
+                          aria-label={`Delete quote ${index + 1}`}
                         >
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -150,9 +161,9 @@ function QuotesModal({ quotes, onClose, onQuotesChange }) {
               ))}
             </div>
           </div>
-        </div>
+        </fieldset>
       </div>
-    </div>
+    </ModalDialog>
   )
 }
 

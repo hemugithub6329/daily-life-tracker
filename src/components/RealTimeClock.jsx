@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import storage from '../utils/fileStorage.js'
+import { savedDesktopStopwatch, splitSessionByDate, storeDesktopStopwatch } from '../utils/studyStopwatch.js'
 import { getToday } from '../utils/dateUtils.js'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { emit, EVENTS, on } from '../utils/events.js'
@@ -13,63 +14,46 @@ const getDateRange = (dateKey) => {
   return { start: start.getTime(), end: end.getTime() }
 }
 
-const splitSessionByDate = (session) => {
-  const startTime = new Date(session.startTime).getTime()
-  const endTime = new Date(session.endTime).getTime()
-  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) return []
-
-  const totalDuration = Math.max(0, Math.floor(session.duration || (endTime - startTime) / 1000))
-  const totalWallSeconds = Math.max(1, Math.floor((endTime - startTime) / 1000))
-  const segments = []
-  let cursor = startTime
-  let assignedDuration = 0
-
-  while (cursor < endTime) {
-    const cursorDate = new Date(cursor)
-    const nextMidnight = new Date(
-      cursorDate.getFullYear(),
-      cursorDate.getMonth(),
-      cursorDate.getDate() + 1
-    ).getTime()
-    const segmentEnd = Math.min(endTime, nextMidnight)
-    const segmentWallSeconds = Math.floor((segmentEnd - cursor) / 1000)
-    const isLastSegment = segmentEnd === endTime
-    const duration = isLastSegment
-      ? totalDuration - assignedDuration
-      : Math.floor(totalDuration * segmentWallSeconds / totalWallSeconds)
-    const date = [
-      cursorDate.getFullYear(),
-      String(cursorDate.getMonth() + 1).padStart(2, '0'),
-      String(cursorDate.getDate()).padStart(2, '0')
-    ].join('-')
-
-    segments.push({
-      date,
-      session: {
-        ...session,
-        id: `${session.id}:${date}`,
-        startTime: new Date(cursor).toISOString(),
-        endTime: new Date(segmentEnd).toISOString(),
-        duration
-      }
-    })
-    assignedDuration += duration
-    cursor = segmentEnd
-  }
-
-  return segments
-}
-
-function RealTimeClock({ selectedDate }) {
+function RealTimeClock({ selectedDate, quote = '', onQuoteSave }) {
   const [time, setTime] = useState(new Date())
-  const [isRunning, setIsRunning] = useState(false)
+  const [stopwatchStartedAt, setStopwatchStartedAt] = useState(() => Capacitor.isNativePlatform()
+    ? null : savedDesktopStopwatch().startedAt || null)
   const [elapsedTime, setElapsedTime] = useState(0)
-  const [stopwatchStartedAt, setStopwatchStartedAt] = useState(null)
+  const isRunning = Boolean(stopwatchStartedAt)
+  const [stopwatchError, setStopwatchError] = useState('')
+  const [pendingSession, setPendingSession] = useState(() => Capacitor.isNativePlatform() ? null : savedDesktopStopwatch().session || null)
+  const [busy, setBusy] = useState(false)
+  const operating = useRef(false)
   const [selectedDayStudyTime, setSelectedDayStudyTime] = useState(0)
   const [sessions, setSessions] = useState([])
+  const [isEditingQuote, setIsEditingQuote] = useState(false)
+  const [quoteDraft, setQuoteDraft] = useState(quote)
+  const [quoteError, setQuoteError] = useState('')
   const handledSessionIds = useRef(new Set())
   const selectedDateRef = useRef(selectedDate)
   selectedDateRef.current = selectedDate
+
+  useEffect(() => {
+    if (!isEditingQuote) setQuoteDraft(quote)
+  }, [isEditingQuote, quote])
+
+  const saveTimeQuote = async (event) => {
+    event.preventDefault()
+    const updatedQuote = quoteDraft.trim()
+    if (!updatedQuote) {
+      setQuoteError('Enter a reminder before saving.')
+      return
+    }
+
+    try {
+      await onQuoteSave(updatedQuote)
+      setQuoteError('')
+      setIsEditingQuote(false)
+    } catch (error) {
+      console.error('Could not save the time reminder:', error)
+      setQuoteError(error.message || 'Could not save the time reminder.')
+    }
+  }
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -82,59 +66,46 @@ function RealTimeClock({ selectedDate }) {
   const saveStoppedSession = async (session) => {
     if (!session?.id || handledSessionIds.current.has(session.id)) return
     handledSessionIds.current.add(session.id)
-
+    setPendingSession(session)
     try {
       const segments = splitSessionByDate(session)
-      for (const { date, session: daySession } of segments) {
-        const savedSessions = await storage.getStudySessions(date)
-        if (savedSessions.some(saved => saved.id === daySession.id)) continue
-        await storage.saveStudySessions(date, [...savedSessions, daySession])
-        emit(EVENTS.STUDY_SESSIONS_UPDATED, { date })
-      }
-      await loadSessions(selectedDate)
+      if (await storage.addStudySessions(segments) !== true) throw new Error('Study session save failed.')
+      if (Capacitor.isNativePlatform()) await StudyStopwatch.acknowledge({ id: session.id })
+      else if (savedDesktopStopwatch().session?.id === session.id) storeDesktopStopwatch(null)
+      for (const { date } of segments) emit(EVENTS.STUDY_SESSIONS_UPDATED, { date })
+      setPendingSession(null)
+      setStopwatchError('')
     } catch (error) {
-      handledSessionIds.current.delete(session.id)
       console.error('Error saving study session:', error)
-      alert('The study session could not be saved. Please try again.')
+      setStopwatchError('The study session is still pending. Retry to save it.')
+    } finally {
+      handledSessionIds.current.delete(session.id)
     }
   }
 
   const syncNativeStopwatch = async () => {
-    if (!Capacitor.isNativePlatform()) return
-
+    if (!Capacitor.isNativePlatform() || operating.current) return
     try {
       const state = await StudyStopwatch.getState()
-      setIsRunning(state.running)
-      if (state.running && state.startTime) {
-        setStopwatchStartedAt(state.startTime)
-        setElapsedTime(Math.floor((Date.now() - state.startTime) / 1000))
-      } else {
-        setStopwatchStartedAt(null)
-        setElapsedTime(0)
-        if (state.lastSession) await saveStoppedSession(state.lastSession)
-      }
+      setStopwatchStartedAt(state.running ? state.startTime : null)
+      if (!state.running) setElapsedTime(0)
+      if (state.lastSession) await saveStoppedSession(state.lastSession)
     } catch (error) {
       console.error('Error syncing Android stopwatch:', error)
     }
   }
 
-  // Load study sessions and restore a stopwatch that is still running in Android.
   useEffect(() => {
-    const initializeStopwatch = async () => {
-      await syncNativeStopwatch()
-    }
-    initializeStopwatch()
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') syncNativeStopwatch()
-    }
-    document.addEventListener('visibilitychange', handleVisibilityChange)
+    if (Capacitor.isNativePlatform()) void syncNativeStopwatch()
+    else if (savedDesktopStopwatch().session) void saveStoppedSession(savedDesktopStopwatch().session)
+    const visible = () => { if (!document.hidden) void syncNativeStopwatch() }
+    document.addEventListener('visibilitychange', visible)
     window.addEventListener('focus', syncNativeStopwatch)
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      document.removeEventListener('visibilitychange', visible)
       window.removeEventListener('focus', syncNativeStopwatch)
     }
-  }, [selectedDate])
+  }, [])
 
   // Derive elapsed time from the start timestamp so background throttling cannot lose time.
   useEffect(() => {
@@ -157,7 +128,12 @@ function RealTimeClock({ selectedDate }) {
   }, [selectedDate])
 
   const loadSessions = async (date) => {
-    const savedSessions = await storage.getStudySessions(date)
+    let savedSessions
+    try { savedSessions = await storage.getStudySessions(date) }
+    catch {
+      if (date === selectedDateRef.current) setStopwatchError('Could not read saved study time.')
+      return
+    }
     if (date !== selectedDateRef.current) return
     setSessions(savedSessions || [])
 
@@ -170,13 +146,15 @@ function RealTimeClock({ selectedDate }) {
     if (!window.confirm(`Reset ${dateLabel} saved study time? A currently running stopwatch will keep counting.`)) return
 
     try {
-      await storage.saveStudySessions(selectedDate, [])
+      if (await storage.saveStudySessions(selectedDate, []) !== true) throw new Error('Reset failed')
       emit(EVENTS.STUDY_SESSIONS_UPDATED, { date: selectedDate })
-      setSessions([])
-      setSelectedDayStudyTime(0)
+      if (selectedDate === selectedDateRef.current) {
+        setSessions([])
+        setSelectedDayStudyTime(0)
+      }
     } catch (error) {
       console.error('Could not reset selected-day study time:', error)
-      alert('Could not reset the study time. Please try again.')
+      setStopwatchError('Could not reset saved study time. Try again.')
     }
   }
 
@@ -188,73 +166,55 @@ function RealTimeClock({ selectedDate }) {
     : 0
   const studyTimeForSelectedDay = selectedDayStudyTime + activeSecondsForSelectedDay
 
-  const startStopwatch = async () => {
+  async function operate(action) {
+    if (operating.current) return
+    operating.current = true
+    setBusy(true)
+    setStopwatchError('')
+    try { await action() }
+    catch (error) { setStopwatchError(error.message || 'Could not update the stopwatch.') }
+    finally { operating.current = false; setBusy(false) }
+  }
+
+  const startStopwatch = () => operate(async () => {
+    if (pendingSession) return
     if (Capacitor.isNativePlatform()) {
-      try {
-        const state = await StudyStopwatch.start()
-        setStopwatchStartedAt(state.startTime)
-      } catch (error) {
-        console.error('Error starting Android stopwatch:', error)
-        alert(error?.message || 'Could not start the stopwatch notification. Check notification permission and try again.')
-        return
-      }
+      const state = await StudyStopwatch.start()
+      setStopwatchStartedAt(state.startTime)
     } else {
-      setStopwatchStartedAt(Date.now())
+      const startedAt = Date.now()
+      storeDesktopStopwatch({ startedAt })
+      setStopwatchStartedAt(startedAt)
     }
-    setIsRunning(true)
-  }
+  })
 
-  const stopStopwatch = async () => {
-    let stoppedAt = Date.now()
-    let startedAt = stopwatchStartedAt
+  const stopStopwatch = () => operate(async () => {
+    let session
     if (Capacitor.isNativePlatform()) {
-      try {
-        const state = await StudyStopwatch.stop()
-        if (state.lastSession) {
-          await saveStoppedSession(state.lastSession)
-          setIsRunning(false)
-          setStopwatchStartedAt(null)
-          setElapsedTime(0)
-          return
+      session = (await StudyStopwatch.stop()).lastSession
+    } else {
+      const stoppedAt = Date.now()
+      const duration = Math.max(0, Math.floor((stoppedAt - stopwatchStartedAt) / 1000))
+      if (duration) {
+        session = {
+          id: 'study-' + stopwatchStartedAt, duration,
+          startTime: new Date(stopwatchStartedAt).toISOString(), endTime: new Date(stoppedAt).toISOString()
         }
-        stoppedAt = state.stoppedAt || stoppedAt
-        startedAt = state.startTime || startedAt
-      } catch (error) {
-        console.error('Error stopping Android stopwatch:', error)
-        alert('Could not stop the Android stopwatch. Please try again.')
-        return
       }
+      storeDesktopStopwatch(session ? { session } : null)
     }
-
-    setIsRunning(false)
-    setStopwatchStartedAt(null)
-    if (elapsedTime > 0) {
-      const startTime = startedAt || (stoppedAt - elapsedTime * 1000)
-      const newSession = {
-        id: Date.now().toString(),
-        startTime: new Date(startTime).toISOString(),
-        endTime: new Date(stoppedAt).toISOString(),
-        duration: elapsedTime
-      }
-      await saveStoppedSession(newSession)
-      setElapsedTime(0)
-    }
-  }
-
-  const resetStopwatch = async () => {
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await StudyStopwatch.reset()
-      } catch (error) {
-        console.error('Error resetting Android stopwatch:', error)
-        alert('Could not reset the Android stopwatch. Please try again.')
-        return
-      }
-    }
-    setIsRunning(false)
     setStopwatchStartedAt(null)
     setElapsedTime(0)
-  }
+    if (session) await saveStoppedSession(session)
+  })
+
+  const resetStopwatch = () => operate(async () => {
+    if (pendingSession) return
+    if (Capacitor.isNativePlatform()) await StudyStopwatch.reset()
+    else storeDesktopStopwatch(null)
+    setStopwatchStartedAt(null)
+    setElapsedTime(0)
+  })
 
   const formatStopwatchTime = (seconds) => {
     const hrs = Math.floor(seconds / 3600)
@@ -326,6 +286,70 @@ function RealTimeClock({ selectedDate }) {
 
   return (
     <div className="bg-white border-2 border-blue-200 rounded-xl p-6 shadow-sm">
+      <div className="grid gap-3 mb-5 sm:grid-cols-2">
+        {/* Study Stopwatch */}
+        <div className="w-full bg-gradient-to-r from-purple-50 to-indigo-50 rounded-lg p-4 border-2 border-purple-200">
+          <div className="text-center mb-3">
+            <div className="text-sm font-medium text-purple-700 mb-1">Study Stopwatch</div>
+            <div className="text-3xl font-mono font-bold text-purple-800 bg-white px-4 py-2 rounded-lg border border-purple-300">
+              {formatStopwatchTime(elapsedTime)}
+            </div>
+          </div>
+          <div className="flex gap-2 justify-center">
+            {!isRunning ? (
+              <button
+                onClick={startStopwatch} disabled={busy || !!pendingSession}
+                className="px-4 py-2 bg-gradient-to-r from-green-500 to-emerald-500 text-white font-semibold rounded-lg hover:from-green-600 hover:to-emerald-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
+              >
+                Start
+              </button>
+            ) : (
+              <button
+                onClick={stopStopwatch} disabled={busy}
+                className="px-4 py-2 bg-gradient-to-r from-red-500 to-rose-500 text-white font-semibold rounded-lg hover:from-red-600 hover:to-rose-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
+              >
+                Stop
+              </button>
+            )}
+            <button
+              onClick={resetStopwatch} disabled={busy || !!pendingSession}
+              className="px-4 py-2 bg-gradient-to-r from-slate-500 to-gray-500 text-white font-semibold rounded-lg hover:from-slate-600 hover:to-gray-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
+            >
+              Reset
+            </button>
+          </div>
+        </div>
+
+        {stopwatchError && <p role="alert" className="mt-2 text-sm text-rose-700">{stopwatchError}</p>}
+        {pendingSession && <button type="button" disabled={busy} onClick={() => void operate(() => saveStoppedSession(pendingSession))}
+          className="mt-2 min-h-11 rounded-lg border border-blue-300 px-3 text-sm font-semibold text-blue-800">Retry saving session</button>}
+
+        {/* Selected Day's Total Study Time */}
+        <div className="w-full bg-gradient-to-r from-blue-50 to-cyan-50 rounded-lg p-4 border-2 border-blue-200">
+          <div className="text-center">
+            <div className="text-sm font-medium text-blue-700 mb-1">
+              {selectedDate === getToday() ? "Today's Study Time" : `Study Time · ${selectedDate}`}
+            </div>
+            <div className="text-2xl font-mono font-bold text-blue-800">
+              {formatStopwatchTime(studyTimeForSelectedDay)}
+            </div>
+            <div className="text-xs text-blue-600">
+              Total from {sessions.length + (activeSecondsForSelectedDay > 0 ? 1 : 0)} session(s)
+            </div>
+            <button
+              type="button"
+              onClick={resetSelectedDayStudyTime}
+              disabled={sessions.length === 0}
+              className="mt-3 rounded-lg border border-blue-300 px-3 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Reset saved study time
+            </button>
+            {isRunning && activeSecondsForSelectedDay > 0 && (
+              <p className="mt-2 text-xs text-blue-600">The active stopwatch continues and is not reset.</p>
+            )}
+          </div>
+        </div>
+      </div>
       <h2 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
         <svg className="w-6 h-6 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -334,11 +358,52 @@ function RealTimeClock({ selectedDate }) {
       </h2>
 
       {/* Time Quote */}
-      <div className="mb-4 p-3 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg border-2 border-blue-200">
-        <p className="text-sm font-bold text-slate-700 text-center italic">
-          "Time wasted is life wasted. Your future self is watching."
-        </p>
-        <p className="text-xs text-slate-600 text-center mt-1 font-semibold">- No Second to Waste</p>
+      <div className="mb-4 rounded-lg border-2 border-blue-200 bg-gradient-to-r from-blue-50 to-indigo-50 p-3">
+        {isEditingQuote ? (
+          <form onSubmit={saveTimeQuote}>
+            <label htmlFor="time-reminder-input" className="sr-only">Time reminder</label>
+            <textarea
+              id="time-reminder-input"
+              autoFocus
+              value={quoteDraft}
+              onChange={event => setQuoteDraft(event.target.value)}
+              maxLength={300}
+              rows={3}
+              className="w-full resize-y rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-400"
+            />
+            {quoteError && <p role="alert" className="mt-2 text-xs font-medium text-red-700">{quoteError}</p>}
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => { setIsEditingQuote(false); setQuoteError('') }}
+                className="rounded-lg px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-white"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">
+                Save reminder
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex items-start gap-2">
+            <div className="flex-1 text-center">
+              <p className="text-sm font-bold italic text-slate-700">“{quote}”</p>
+              <p className="mt-1 text-xs font-semibold text-slate-600">Your time reminder</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => { setQuoteDraft(quote); setIsEditingQuote(true); setQuoteError('') }}
+              title="Edit time reminder"
+              aria-label="Edit time reminder"
+              className="rounded-lg p-2 text-blue-700 hover:bg-white"
+            >
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col items-center space-y-4">
@@ -400,7 +465,7 @@ function RealTimeClock({ selectedDate }) {
           <div className="text-3xl font-mono font-bold text-slate-800 bg-slate-100 px-4 py-2 rounded-lg border border-blue-200">
             {formatTime(time)}
           </div>
-          <div className="text-xs text-slate-600 mt-1">Indian Standard Time</div>
+          <div className="text-xs text-slate-600 mt-1">Device local time</div>
         </div>
 
         {/* Today's Completed Time */}
@@ -425,64 +490,7 @@ function RealTimeClock({ selectedDate }) {
           </div>
         </div>
 
-        {/* Study Stopwatch */}
-        <div className="w-full bg-gradient-to-r from-purple-50 to-indigo-50 rounded-lg p-4 border-2 border-purple-200">
-          <div className="text-center mb-3">
-            <div className="text-sm font-medium text-purple-700 mb-1">Study Stopwatch</div>
-            <div className="text-3xl font-mono font-bold text-purple-800 bg-white px-4 py-2 rounded-lg border border-purple-300">
-              {formatStopwatchTime(elapsedTime)}
-            </div>
-          </div>
-          <div className="flex gap-2 justify-center">
-            {!isRunning ? (
-              <button
-                onClick={startStopwatch}
-                className="px-4 py-2 bg-gradient-to-r from-green-500 to-emerald-500 text-white font-semibold rounded-lg hover:from-green-600 hover:to-emerald-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
-              >
-                Start
-              </button>
-            ) : (
-              <button
-                onClick={stopStopwatch}
-                className="px-4 py-2 bg-gradient-to-r from-red-500 to-rose-500 text-white font-semibold rounded-lg hover:from-red-600 hover:to-rose-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
-              >
-                Stop
-              </button>
-            )}
-            <button
-              onClick={resetStopwatch}
-              className="px-4 py-2 bg-gradient-to-r from-slate-500 to-gray-500 text-white font-semibold rounded-lg hover:from-slate-600 hover:to-gray-600 transition-all shadow-md active:scale-95 text-sm min-h-[44px]"
-            >
-              Reset
-            </button>
-          </div>
-        </div>
 
-        {/* Selected Day's Total Study Time */}
-        <div className="w-full bg-gradient-to-r from-blue-50 to-cyan-50 rounded-lg p-4 border-2 border-blue-200">
-          <div className="text-center">
-            <div className="text-sm font-medium text-blue-700 mb-1">
-              {selectedDate === getToday() ? "Today's Study Time" : `Study Time · ${selectedDate}`}
-            </div>
-            <div className="text-2xl font-mono font-bold text-blue-800">
-              {formatStopwatchTime(studyTimeForSelectedDay)}
-            </div>
-            <div className="text-xs text-blue-600">
-              Total from {sessions.length + (activeSecondsForSelectedDay > 0 ? 1 : 0)} session(s)
-            </div>
-            <button
-              type="button"
-              onClick={resetSelectedDayStudyTime}
-              disabled={sessions.length === 0}
-              className="mt-3 rounded-lg border border-blue-300 px-3 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Reset saved study time
-            </button>
-            {isRunning && activeSecondsForSelectedDay > 0 && (
-              <p className="mt-2 text-xs text-blue-600">The active stopwatch continues and is not reset.</p>
-            )}
-          </div>
-        </div>
       </div>
     </div>
   )

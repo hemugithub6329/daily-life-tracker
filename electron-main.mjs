@@ -1,37 +1,69 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { fileURLToPath } from 'url'
-import { dirname, join } from 'path'
+import { dirname, isAbsolute, join } from 'path'
 import fs from 'fs'
-import os from 'os'
+import { createEpisodeStorage } from './electron-episode-storage.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
-// Store data inside the app directory for self-contained portable storage
-const DATA_DIR = join(__dirname, 'data')
-const DATA_FILE = join(DATA_DIR, 'data.json') // Legacy support
+// Packaged code lives in a read-only ASAR. Keep user data outside the installation.
+const DEFAULT_DATA_DIR = app.isPackaged ? join(app.getPath('userData'), 'data') : join(__dirname, 'data')
+const locationFile = join(app.getPath('userData'), app.isPackaged ? 'data-location.json' : 'dev-data-location.json')
+let DATA_DIR = DEFAULT_DATA_DIR
+let DATA_FILE
+let PATHS
 
-// Structured folder paths
-const PATHS = {
-  countdown: join(DATA_DIR, 'countdown.json'),
-  habits: join(DATA_DIR, 'habits.json'),
-  customHabits: join(DATA_DIR, 'custom-habits.json'),
-  fixedHabitsList: join(DATA_DIR, 'fixed-habits-list.json'),
-  quotes: join(DATA_DIR, 'quotes.json'),
-  goals: join(DATA_DIR, 'goals.json'),
-  misfits: join(DATA_DIR, 'misfits', 'episodes.json'),
-  customMisfitsSubjects: join(DATA_DIR, 'misfits', 'custom-subjects.json'),
-  psir: join(DATA_DIR, 'psir', 'episodes.json'),
-  customPsirSeasons: join(DATA_DIR, 'psir', 'custom-seasons.json'),
-  studyTargets: join(DATA_DIR, 'study-targets.json'),
-  homeTasks: join(DATA_DIR, 'home-tasks.json'),
-  dailyNotes: join(DATA_DIR, 'daily-notes.json'),
-  settings: join(DATA_DIR, 'settings.json')
+function setDataDirectory(root) {
+  DATA_DIR = root
+  DATA_FILE = join(root, 'data.json')
+  PATHS = {
+    countdown: join(root, 'countdown.json'),
+    habits: join(root, 'habits.json'),
+    customHabits: join(root, 'custom-habits.json'),
+    fixedHabitsList: join(root, 'fixed-habits-list.json'),
+    quotes: join(root, 'quotes.json'),
+    goals: join(root, 'goals.json'),
+    misfits: join(root, 'misfits', 'episodes.json'),
+    customMisfitsSubjects: join(root, 'misfits', 'custom-subjects.json'),
+    psir: join(root, 'psir', 'episodes.json'),
+    customPsirSeasons: join(root, 'psir', 'custom-seasons.json'),
+    studyTargets: join(root, 'study-targets.json'),
+    homeTasks: join(root, 'home-tasks.json'),
+    dailyNotes: join(root, 'daily-notes.json'),
+    settings: join(root, 'settings.json')
+  }
 }
 
+try {
+  const configured = JSON.parse(fs.readFileSync(locationFile, 'utf8')).root
+  if (typeof configured === 'string' && isAbsolute(configured)) DATA_DIR = configured
+} catch (error) {
+  if (error.code !== 'ENOENT') console.warn('Could not read the data location:', error.message)
+}
+setDataDirectory(DATA_DIR)
+
 let mainWindow = null
+const episodeStorage = createEpisodeStorage({
+  app, dialog, window: () => mainWindow, getRoot: () => DATA_DIR, setRoot: setDataDirectory,
+  defaultRoot: DEFAULT_DATA_DIR, pointer: locationFile
+})
+let dataQueue = Promise.resolve()
+
+function withDataDirectory(action) {
+  const result = dataQueue.then(action)
+  dataQueue = result.catch(() => {})
+  return result
+}
+
+function checkDataDirectory() {
+  if (DATA_DIR !== DEFAULT_DATA_DIR && !fs.existsSync(join(DATA_DIR, '.daily-tracker'))) {
+    throw new Error('The selected Daily Tracker data folder is unavailable.')
+  }
+}
 
 function ensureDataDir() {
+  checkDataDirectory()
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true })
   }
@@ -63,13 +95,6 @@ function readStructuredData() {
   const data = {}
   
   try {
-    // The full data file is the canonical snapshot used by export/import.
-    // Prefer it to structured compatibility files so an import replaces, rather
-    // than merges with, dates that happen to exist on the current device.
-    if (fs.existsSync(DATA_FILE)) {
-      return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))
-    }
-
     // Countdown
     if (fs.existsSync(PATHS.countdown)) {
       data.countdown = JSON.parse(fs.readFileSync(PATHS.countdown, 'utf8'))
@@ -148,183 +173,44 @@ function readStructuredData() {
 
 // Legacy read function for backward compatibility
 function readDataFile() {
-  return readStructuredData()
+  checkDataDirectory()
+  if (fs.existsSync(DATA_FILE)) return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))
+  const legacy = readStructuredData()
+  return Object.keys(legacy).length ? legacy : null
 }
 
-// Write data to structured files
-function writeStructuredData(data) {
-  ensureDataDir()
-  
-  try {
-    // Create backup before writing
-    createBackup()
-    
-    // Countdown
-    if (data.countdown !== undefined) {
-      fs.writeFileSync(PATHS.countdown, JSON.stringify(data.countdown, null, 2))
-    }
-    
-    // Extract date-based data
-    const dateBasedData = {}
-    const dateRegex = /^\d{4}-\d{2}-\d{2}$/
-    Object.keys(data).forEach(key => {
-      if (dateRegex.test(key)) {
-        dateBasedData[key] = data[key]
-      }
-    })
-    
-    // Save habits (date-based)
-    if (Object.keys(dateBasedData).length > 0) {
-      const habitsData = {}
-      Object.keys(dateBasedData).forEach(date => {
-        if (dateBasedData[date].habits !== undefined || dateBasedData[date].customHabits !== undefined) {
-          habitsData[date] = {
-            habits: dateBasedData[date].habits,
-            customHabits: dateBasedData[date].customHabits
-          }
-        }
-      })
-      if (Object.keys(habitsData).length > 0) {
-        fs.writeFileSync(PATHS.habits, JSON.stringify(habitsData, null, 2))
-      }
-    }
-    
-    // Custom habits template
-    if (data.customHabits !== undefined) {
-      fs.writeFileSync(PATHS.customHabits, JSON.stringify(data.customHabits, null, 2))
-    }
-    
-    // Fixed habits list
-    if (data.fixedHabitsList !== undefined) {
-      fs.writeFileSync(PATHS.fixedHabitsList, JSON.stringify(data.fixedHabitsList, null, 2))
-    }
-    
-    // Quotes
-    if (data.quotes !== undefined) {
-      fs.writeFileSync(PATHS.quotes, JSON.stringify(data.quotes, null, 2))
-    }
-    
-    // Goals
-    if (data.goals !== undefined) {
-      fs.writeFileSync(PATHS.goals, JSON.stringify(data.goals, null, 2))
-    }
-    
-    // Misfits episodes
-    if (data.misfitsEpisodes !== undefined) {
-      fs.writeFileSync(PATHS.misfits, JSON.stringify(data.misfitsEpisodes, null, 2))
-    }
-    
-    // Custom Misfits subjects
-    if (data.customMisfitsSubjects !== undefined) {
-      fs.writeFileSync(PATHS.customMisfitsSubjects, JSON.stringify(data.customMisfitsSubjects, null, 2))
-    }
-    
-    // PSIR episodes
-    if (data.psirEpisodes !== undefined) {
-      fs.writeFileSync(PATHS.psir, JSON.stringify(data.psirEpisodes, null, 2))
-    }
-    
-    // Custom PSIR seasons
-    if (data.customPSIRSeasons !== undefined) {
-      fs.writeFileSync(PATHS.customPsirSeasons, JSON.stringify(data.customPSIRSeasons, null, 2))
-    }
-    
-    // Study targets (date-based)
-    if (Object.keys(dateBasedData).length > 0) {
-      const targetsData = {}
-      Object.keys(dateBasedData).forEach(date => {
-        if (dateBasedData[date].studyTargets !== undefined) {
-          targetsData[date] = { studyTargets: dateBasedData[date].studyTargets }
-        }
-      })
-      if (Object.keys(targetsData).length > 0) {
-        fs.writeFileSync(PATHS.studyTargets, JSON.stringify(targetsData, null, 2))
-      }
-    }
-
-    // Home tasks (date-based)
-    if (Object.keys(dateBasedData).length > 0) {
-      const homeTasksData = {}
-      Object.keys(dateBasedData).forEach(date => {
-        if (dateBasedData[date].homeTasks !== undefined) {
-          homeTasksData[date] = { homeTasks: dateBasedData[date].homeTasks }
-        }
-      })
-      if (Object.keys(homeTasksData).length > 0) {
-        fs.writeFileSync(PATHS.homeTasks, JSON.stringify(homeTasksData, null, 2))
-      }
-    }
-    
-    // Daily notes (date-based)
-    if (Object.keys(dateBasedData).length > 0) {
-      const notesData = {}
-      Object.keys(dateBasedData).forEach(date => {
-        if (dateBasedData[date].notes !== undefined) {
-          notesData[date] = { notes: dateBasedData[date].notes }
-        }
-      })
-      if (Object.keys(notesData).length > 0) {
-        fs.writeFileSync(PATHS.dailyNotes, JSON.stringify(notesData, null, 2))
-      }
-    }
-    
-    // Also save to legacy file for backup
-    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2))
-    
-    return true
-  } catch (error) {
-    console.error('Error writing structured data:', error)
-    return false
-  }
-}
-
-// Legacy write function for backward compatibility
 function writeDataFile(data) {
-  return writeStructuredData(data)
-}
-
-// Auto-backup: Keep last 10 backups
-function createBackup() {
+  ensureDataDir()
+  const temporary = DATA_FILE + '.pending'
   try {
-    if (!fs.existsSync(DATA_FILE)) return
-    
-    const backupDir = join(DATA_DIR, 'backups')
-    if (!fs.existsSync(backupDir)) {
-      fs.mkdirSync(backupDir, { recursive: true })
-    }
-    
-    const timestamp = new Date().toISOString().replace(/:/g, '-')
-    const backupFile = join(backupDir, `backup-${timestamp}.json`)
-    
-    fs.copyFileSync(DATA_FILE, backupFile)
-    
-    // Keep only last 10 backups
-    const backups = fs.readdirSync(backupDir)
-      .filter(f => f.startsWith('backup-'))
-      .sort()
-      .reverse()
-    
-    if (backups.length > 10) {
-      backups.slice(10).forEach(f => {
-        fs.unlinkSync(join(backupDir, f))
-      })
-    }
+    fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { flush: true })
+    fs.renameSync(temporary, DATA_FILE)
   } catch (error) {
-    console.error('Backup creation failed:', error)
+    console.error('Could not save Daily Tracker data:', error)
+    return false
+  } finally {
+    try { fs.rmSync(temporary, { force: true }) }
+    catch (error) { console.warn('Could not remove temporary tracker data:', error.code) }
   }
+  if (data.notesVault && fs.existsSync(PATHS.dailyNotes)) {
+    try { fs.unlinkSync(PATHS.dailyNotes) }
+    catch (error) { console.warn('Could not retire the old note mirror:', error.code) }
+  }
+  return true
 }
 
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
-    minWidth: 1000,
+    minWidth: 640,
     minHeight: 600,
     webPreferences: {
+      backgroundThrottling: false,
       preload: join(__dirname, 'electron-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     },
     titleBarStyle: 'default',
     show: false,
@@ -335,7 +221,6 @@ function createWindow() {
   
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173')
-    mainWindow.webContents.openDevTools()
   } else {
     // In production, load from the packed app resources
     // Try multiple possible paths since electron-builder may place files differently
@@ -368,6 +253,8 @@ function createWindow() {
     })
   }
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault())
   mainWindow.once('ready-to-show', () => {
     mainWindow.show()
   })
@@ -378,6 +265,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  void fs.promises.rm(join(app.getPath('userData'), 'assistant-credential.bin'), { force: true })
+    .catch(error => console.warn('Could not remove retired credential:', error.code))
   createWindow()
 
   app.on('activate', () => {
@@ -394,42 +283,25 @@ app.on('window-all-closed', () => {
 })
 
 ipcMain.handle('read-file', () => {
-  return readDataFile()
+  return withDataDirectory(readDataFile)
 })
 
 ipcMain.handle('write-file', (event, data) => {
-  return writeDataFile(data)
+  return withDataDirectory(() => writeDataFile(data))
 })
 
-ipcMain.handle('export-data', async () => {
+ipcMain.handle('episode-storage', (_event, operation, args) =>
+  withDataDirectory(() => episodeStorage(operation, args)))
+
+ipcMain.handle('export-data', async (_event, data) => {
   const result = await dialog.showSaveDialog(mainWindow, {
     defaultPath: 'daily-tracker-backup.json',
     filters: [{ name: 'JSON Files', extensions: ['json'] }]
   })
   
   if (!result.canceled && result.filePath) {
-    const data = readDataFile()
-    fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2))
+    fs.writeFileSync(result.filePath, JSON.stringify(data ?? readDataFile(), null, 2))
     return { success: true, path: result.filePath }
-  }
-  return { success: false }
-})
-
-ipcMain.handle('import-data', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
-    filters: [{ name: 'JSON Files', extensions: ['json'] }],
-    properties: ['openFile']
-  })
-  
-  if (!result.canceled && result.filePaths.length > 0) {
-    try {
-      const fileContent = fs.readFileSync(result.filePaths[0], 'utf8')
-      const data = JSON.parse(fileContent)
-      writeDataFile(data)
-      return { success: true, data }
-    } catch (error) {
-      return { success: false, error: error.message }
-    }
   }
   return { success: false }
 })

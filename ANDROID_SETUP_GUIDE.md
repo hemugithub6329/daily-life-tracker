@@ -1,17 +1,18 @@
 # Android setup and build
 
-For a complete fresh-computer guide—including Node.js installation, cloning from GitHub, dependencies, app-limit permissions, signing, and troubleshooting—follow [README.md](./README.md), especially **Part 6: Build the Android APK**.
+To install the app, use the [ready Android download](./README.md#download-and-install). To build it yourself, start with the [beginner setup guide](./README.md#run-or-build-it-yourself), then follow [Part 6](./README.md#part-6-build-and-install-the-android-apk-optional).
 
 ## Short version (Windows PowerShell)
 
-Requirements: Node.js 22 LTS, Android Studio with Android SDK Platform 36, and JDK 17 or newer. JDK 21 is the tested setup.
+Use Node.js 22 or 24 LTS, Android Studio with Android SDK Platform 36, and JDK 21.
 
 From the project root, set `JAVA_HOME` to the JDK folder on your computer, then build and test:
 
 ```powershell
-$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21"
-npm ci
-npm run mobile:build
+$env:JAVA_HOME = (Read-Host "Paste the JDK 21 folder path").Trim('"')
+$env:ANDROID_HOME = (Read-Host "Paste the Android SDK Location from SDK Manager").Trim('"')
+npm.cmd ci
+npm.cmd run mobile:build
 Set-Location ".\android"
 .\gradlew.bat testDebugUnitTest assembleRelease
 ```

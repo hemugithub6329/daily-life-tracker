@@ -26,101 +26,119 @@ const openDB = () => {
   })
 }
 
-// Get all data from IndexedDB
-const getAll = async () => {
-  // First check if we're in Electron mode
-  if (isElectron()) {
-    try {
-      console.log('Using Electron file storage')
-      return await window.electronAPI.readFile()
-    } catch (error) {
-      console.error('Electron readFile failed:', error)
-      // Fall through to IndexedDB/localStorage
-    }
-  }
-  
+const fallbackKey = 'dailyTracker_data'
+const pendingKey = 'dailyTracker_pendingData'
+const readFallback = key => {
+  const value = localStorage.getItem(key)
+  return value ? JSON.parse(value) : null
+}
+
+async function withStore(mode, operation) {
+  const db = await openDB()
   try {
-    const db = await openDB()
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readonly')
-      const store = transaction.objectStore(STORE_NAME)
-      const request = store.get('mainData')
-      
-      request.onsuccess = () => {
-        const data = request.result?.data || {}
-        db.close()
-        resolve(data)
-      }
-      request.onerror = () => {
-        db.close()
-        // Fallback to localStorage
-        const fallback = localStorage.getItem('dailyTracker_data')
-        resolve(fallback ? JSON.parse(fallback) : {})
-      }
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, mode)
+      const request = operation(transaction.objectStore(STORE_NAME))
+      transaction.oncomplete = () => resolve(request.result)
+      transaction.onabort = () => reject(transaction.error || new Error('Storage transaction interrupted.'))
     })
-  } catch (error) {
-    console.error('IndexedDB getAll error:', error)
-    // Fallback to localStorage
-    const fallback = localStorage.getItem('dailyTracker_data')
-    return fallback ? JSON.parse(fallback) : {}
+  } finally {
+    db.close()
   }
 }
 
-// Save all data to IndexedDB
-const saveAll = async (data) => {
+const getAll = async () => {
   if (isElectron()) {
-    try {
-      return await window.electronAPI.writeFile(data)
-    } catch (error) {
-      console.error('Electron writeFile failed:', error)
-      // Fall through to IndexedDB/localStorage
-    }
+    const data = await window.electronAPI.readFile()
+    if (data !== null) return data
   }
-  
+  const pending = readFallback(pendingKey)
+  if (pending) return pending
   try {
-    const db = await openDB()
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readwrite')
-      const store = transaction.objectStore(STORE_NAME)
-      const request = store.put({ id: 'mainData', data, timestamp: Date.now() })
-      
-      request.onsuccess = () => {
-        db.close()
-        // Also backup to localStorage as secondary storage
-        localStorage.setItem('dailyTracker_data', JSON.stringify(data))
-        resolve(true)
-      }
-      request.onerror = () => {
-        db.close()
-        // Fallback to localStorage
-        localStorage.setItem('dailyTracker_data', JSON.stringify(data))
-        resolve(true)
-      }
-    })
+    const record = await withStore('readonly', store => store.get('mainData'))
+    return record?.data || readFallback(fallbackKey) || {}
   } catch (error) {
-    console.error('IndexedDB saveAll error:', error)
-    // Fallback to localStorage
-    localStorage.setItem('dailyTracker_data', JSON.stringify(data))
-    return true
+    const backup = readFallback(fallbackKey)
+    if (backup) return backup
+    throw error
   }
 }
+
+const writeAll = async (data) => {
+  if (isElectron()) return await window.electronAPI.writeFile(data)
+  const json = JSON.stringify(data)
+  try {
+    await withStore('readwrite', store => store.put({ id: 'mainData', data, timestamp: Date.now() }))
+  } catch {
+    localStorage.setItem(pendingKey, json)
+    return true
+  }
+  localStorage.removeItem(pendingKey)
+  try { localStorage.setItem(fallbackKey, json) } catch { localStorage.removeItem(fallbackKey) }
+  return true
+}
+
+let pendingWrite = Promise.resolve()
+
+function withWriteLock(operation) {
+  const run = () => !isElectron() && globalThis.location?.protocol !== 'file:' && globalThis.navigator?.locks
+    ? navigator.locks.request('daily-tracker-data', operation)
+    : operation()
+  const result = pendingWrite.then(run)
+  pendingWrite = result.catch(() => {})
+  return result
+}
+
+const updateData = change => withWriteLock(async () => {
+  const data = await getAll()
+  await change(data)
+  return writeAll(data)
+})
+
+const replaceAll = (data) => withWriteLock(() => writeAll(data))
+
+const dayRecord = (data, date) => {
+  const saved = data[date]
+  return typeof saved === 'string' ? { notes: saved } : { ...saved }
+}
+
+const saveDayFields = (date, fields) => updateData(data => {
+  data[date] = { ...dayRecord(data, date), ...fields }
+})
+
+const saveField = (key, value) => updateData(data => { data[key] = value })
+
+const getRememberItems = async () => (await getAll()).rememberItems ?? []
+
+const updateRememberItems = (change) => withWriteLock(async () => {
+  const data = await getAll()
+  const rememberItems = change(data.rememberItems ?? [])
+  if (await writeAll({ ...data, rememberItems }) !== true) {
+    throw new Error('Could not save Things to Remember.')
+  }
+  return rememberItems
+})
 
 // Date-specific operations
 const getDateData = async (date) => {
-  const data = await getAll()
+  const day = dayRecord(await getAll(), date)
   return {
-    habits: data[date]?.habits || {},
-    notes: data[date]?.notes || ''
+    habits: day.habits || {},
+    notes: day.notes ?? day.note ?? ''
   }
 }
 
-const saveDateData = async (date, dateData) => {
-  const data = await getAll()
-  if (!data[date]) data[date] = {}
-  if (dateData.habits !== undefined) data[date].habits = dateData.habits
-  if (dateData.notes !== undefined) data[date].notes = dateData.notes
-  return await saveAll(data)
+const saveDateData = (date, { habits, notes }) => {
+  const fields = {}
+  if (habits !== undefined) fields.habits = habits
+  if (notes !== undefined) fields.notes = notes
+  return saveDayFields(date, fields)
 }
+
+const saveFixedHabitsForDay = (date, list, habits) => updateData(data => {
+  data.fixedHabitsList = list
+  data[date] = { ...dayRecord(data, date), habits }
+})
 
 // Habits - returns object {habitName: boolean}
 const getHabits = async (date) => {
@@ -128,12 +146,7 @@ const getHabits = async (date) => {
   return data[date]?.habits || {}
 }
 
-const saveHabits = async (date, habits) => {
-  const data = await getAll()
-  if (!data[date]) data[date] = {}
-  data[date].habits = habits
-  return await saveAll(data)
-}
+const saveHabits = (date, habits) => saveDayFields(date, { habits })
 
 // Custom habits - returns array [{text, completed}]
 const getCustomHabits = async (date) => {
@@ -141,12 +154,7 @@ const getCustomHabits = async (date) => {
   return data[date]?.customHabits || []
 }
 
-const saveCustomHabits = async (date, habits) => {
-  const data = await getAll()
-  if (!data[date]) data[date] = {}
-  data[date].customHabits = habits
-  return await saveAll(data)
-}
+const saveCustomHabits = (date, customHabits) => saveDayFields(date, { customHabits })
 
 // All custom habits template
 const getAllCustomHabits = async () => {
@@ -154,11 +162,7 @@ const getAllCustomHabits = async () => {
   return data.customHabits || []
 }
 
-const saveAllCustomHabits = async (habits) => {
-  const data = await getAll()
-  data.customHabits = habits
-  return await saveAll(data)
-}
+const saveAllCustomHabits = habits => saveField('customHabits', habits)
 
 // Fixed habits list
 const getFixedHabitsList = async () => {
@@ -166,16 +170,12 @@ const getFixedHabitsList = async () => {
   return data.fixedHabitsList || null
 }
 
-const saveFixedHabitsList = async (list) => {
-  const data = await getAll()
-  data.fixedHabitsList = list
-  return await saveAll(data)
-}
+const saveFixedHabitsList = list => saveField('fixedHabitsList', list)
 
 // Notes
 const getNotes = async (date) => {
-  const data = await getAll()
-  return data[date]?.notes || ''
+  const day = dayRecord(await getAll(), date)
+  return day.notes ?? day.note ?? ''
 }
 
 const getNotesMetadata = async (date) => {
@@ -188,12 +188,7 @@ const getNotesMetadata = async (date) => {
   }
 }
 
-const saveNotes = async (date, notes) => {
-  const data = await getAll()
-  if (!data[date]) data[date] = {}
-  data[date].notes = notes
-  return await saveAll(data)
-}
+const saveNotes = (date, notes) => saveDayFields(date, { notes })
 
 // Master password functions
 const getMasterPassword = async () => {
@@ -205,55 +200,44 @@ const getMasterPassword = async () => {
   }
 }
 
-const setMasterPassword = async (passwordHash, hint = '', recoveryPatternHash = '') => {
-  const data = await getAll()
+const setMasterPassword = (passwordHash, hint = '', recoveryPatternHash = '') => updateData(data => {
   data.masterPasswordHash = passwordHash
   data.masterPasswordHint = hint
   if (recoveryPatternHash) data.masterPasswordRecoveryPatternHash = recoveryPatternHash
-  return await saveAll(data)
-}
+})
 
-const updateMasterPassword = async (newPasswordHash, newHint = '', recoveryPatternHash) => {
-  const data = await getAll()
+const updateMasterPassword = (newPasswordHash, newHint = '', recoveryPatternHash) => updateData(data => {
   data.masterPasswordHash = newPasswordHash
   data.masterPasswordHint = newHint
   if (recoveryPatternHash !== undefined) data.masterPasswordRecoveryPatternHash = recoveryPatternHash
-  return await saveAll(data)
-}
+})
 
-const setMasterPasswordRecoveryPattern = async (patternHash) => {
-  const data = await getAll()
-  data.masterPasswordRecoveryPatternHash = patternHash
-  return await saveAll(data)
-}
+const setMasterPasswordRecoveryPattern = patternHash => saveField('masterPasswordRecoveryPatternHash', patternHash)
 
-const deleteMasterPassword = async () => {
-  const data = await getAll()
+const deleteMasterPassword = () => updateData(data => {
   delete data.masterPasswordHash
   delete data.masterPasswordHint
   delete data.masterPasswordRecoveryPatternHash
   // Also unlock all notes
   Object.keys(data).forEach(key => {
-    if (data[key] && typeof data[key] === 'object') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key) && data[key] && typeof data[key] === 'object') {
       data[key].isLocked = false
     }
   })
-  return await saveAll(data)
-}
+})
 
-const setNoteLocked = async (date, isLocked) => {
+const setNoteLocked = (date, isLocked) => withWriteLock(async () => {
   const data = await getAll()
-  if (!data[date]) data[date] = {}
+  const day = dayRecord(data, date)
   
   // Only allow locking if note has content
-  if (isLocked && (!data[date].notes || data[date].notes.trim().length === 0)) {
+  if (isLocked && !(day.notes ?? day.note ?? '').trim()) {
     return false // Cannot lock empty note
   }
   
-  data[date].isLocked = isLocked
-  await saveAll(data)
-  return true
-}
+  data[date] = { ...day, isLocked }
+  return writeAll(data)
+})
 
 // Legacy functions - kept for backward compatibility
 const setNotePassword = async (date, passwordHash, hint = '') => {
@@ -283,11 +267,7 @@ const getQuotes = async () => {
   return data.quotes || []
 }
 
-const saveQuotes = async (quotes) => {
-  const data = await getAll()
-  data.quotes = quotes
-  return await saveAll(data)
-}
+const saveQuotes = quotes => saveField('quotes', quotes)
 
 // Countdown - returns {title, targetDate}
 const getCountdown = async () => {
@@ -295,11 +275,7 @@ const getCountdown = async () => {
   return data.countdown || { title: '', targetDate: '' }
 }
 
-const saveCountdown = async (countdown) => {
-  const data = await getAll()
-  data.countdown = countdown
-  return await saveAll(data)
-}
+const saveCountdown = countdown => saveField('countdown', countdown)
 
 // Goals
 const getGoals = async () => {
@@ -307,11 +283,7 @@ const getGoals = async () => {
   return data.goals || []
 }
 
-const saveGoals = async (goals) => {
-  const data = await getAll()
-  data.goals = goals
-  return await saveAll(data)
-}
+const saveGoals = goals => saveField('goals', goals)
 
 // Study Targets - returns array of targets for a specific date
 const getStudyTargets = async (date) => {
@@ -320,14 +292,7 @@ const getStudyTargets = async (date) => {
   return dateData.studyTargets || []
 }
 
-const saveStudyTargets = async (date, targets) => {
-  const data = await getAll()
-  if (!data[date]) {
-    data[date] = {}
-  }
-  data[date].studyTargets = targets
-  return await saveAll(data)
-}
+const saveStudyTargets = (date, targets) => saveDayFields(date, { studyTargets: targets })
 
 // Home Tasks - returns array of tasks for a specific date
 const getHomeTasks = async (date) => {
@@ -336,14 +301,7 @@ const getHomeTasks = async (date) => {
   return dateData.homeTasks || []
 }
 
-const saveHomeTasks = async (date, tasks) => {
-  const data = await getAll()
-  if (!data[date]) {
-    data[date] = {}
-  }
-  data[date].homeTasks = tasks
-  return await saveAll(data)
-}
+const saveHomeTasks = (date, tasks) => saveDayFields(date, { homeTasks: tasks })
 
 // Study Sessions - returns array of study sessions for a specific date
 const getStudySessions = async (date) => {
@@ -352,14 +310,16 @@ const getStudySessions = async (date) => {
   return dateData.studySessions || []
 }
 
-const saveStudySessions = async (date, sessions) => {
-  const data = await getAll()
-  if (!data[date]) {
-    data[date] = {}
+const saveStudySessions = (date, sessions) => saveDayFields(date, { studySessions: sessions })
+
+const addStudySessions = segments => updateData(data => {
+  for (const { date, session } of segments) {
+    const day = dayRecord(data, date)
+    const sessions = day.studySessions ?? []
+    if (sessions.some(saved => saved.id === session.id)) continue
+    data[date] = { ...day, studySessions: [...sessions, session] }
   }
-  data[date].studySessions = sessions
-  return await saveAll(data)
-}
+})
 
 // Misfits - returns {subject: {episodeNum: 'completed'|'wrong'|'none'}}
 const getMisfitsEpisodes = async () => {
@@ -367,11 +327,7 @@ const getMisfitsEpisodes = async () => {
   return data.misfitsEpisodes || {}
 }
 
-const saveMisfitsEpisodes = async (episodes) => {
-  const data = await getAll()
-  data.misfitsEpisodes = episodes
-  return await saveAll(data)
-}
+const saveMisfitsEpisodes = episodes => saveField('misfitsEpisodes', episodes)
 
 // Custom Misfits Subjects
 const getCustomMisfitsSubjects = async () => {
@@ -379,11 +335,7 @@ const getCustomMisfitsSubjects = async () => {
   return data.customMisfitsSubjects || []
 }
 
-const saveCustomMisfitsSubjects = async (subjects) => {
-  const data = await getAll()
-  data.customMisfitsSubjects = subjects
-  return await saveAll(data)
-}
+const saveCustomMisfitsSubjects = subjects => saveField('customMisfitsSubjects', subjects)
 
 // PSIR Episodes
 const getPSIREpisodes = async () => {
@@ -391,22 +343,14 @@ const getPSIREpisodes = async () => {
   return data.psirEpisodes || {}
 }
 
-const savePSIREpisodes = async (episodes) => {
-  const data = await getAll()
-  data.psirEpisodes = episodes
-  return await saveAll(data)
-}
+const savePSIREpisodes = episodes => saveField('psirEpisodes', episodes)
 
 const getCustomPSIRSeasons = async () => {
   const data = await getAll()
   return data.customPSIRSeasons || []
 }
 
-const saveCustomPSIRSeasons = async (seasons) => {
-  const data = await getAll()
-  data.customPSIRSeasons = seasons
-  return await saveAll(data)
-}
+const saveCustomPSIRSeasons = seasons => saveField('customPSIRSeasons', seasons)
 
 // PYQ Papers
 const getPYQEpisodes = async () => {
@@ -414,22 +358,14 @@ const getPYQEpisodes = async () => {
   return data.pyqEpisodes || {}
 }
 
-const savePYQEpisodes = async (episodes) => {
-  const data = await getAll()
-  data.pyqEpisodes = episodes
-  return await saveAll(data)
-}
+const savePYQEpisodes = episodes => saveField('pyqEpisodes', episodes)
 
 const getCustomPYQYears = async () => {
   const data = await getAll()
   return data.customPYQYears || []
 }
 
-const saveCustomPYQYears = async (years) => {
-  const data = await getAll()
-  data.customPYQYears = years
-  return await saveAll(data)
-}
+const saveCustomPYQYears = years => saveField('customPYQYears', years)
 
 // Mock Tests
 const getMockEpisodes = async () => {
@@ -437,30 +373,20 @@ const getMockEpisodes = async () => {
   return data.mockEpisodes || {}
 }
 
-const saveMockEpisodes = async (episodes) => {
-  const data = await getAll()
-  data.mockEpisodes = episodes
-  return await saveAll(data)
-}
+const saveMockEpisodes = episodes => saveField('mockEpisodes', episodes)
 
 const getCustomMockTests = async () => {
   const data = await getAll()
   return data.customMockTests || []
 }
 
-const saveCustomMockTests = async (tests) => {
-  const data = await getAll()
-  data.customMockTests = tests
-  return await saveAll(data)
-}
+const saveCustomMockTests = tests => saveField('customMockTests', tests)
 
-// Backup/Restore
-const exportData = async () => {
-  const data = await getAll()
+const exportData = async (data) => {
   const jsonString = JSON.stringify(data, null, 2)
   
   if (isElectron()) {
-    return await window.electronAPI.exportData()
+    return await window.electronAPI.exportData(data)
   }
   
   const blob = new Blob([jsonString], { type: 'application/json' })
@@ -468,59 +394,29 @@ const exportData = async () => {
   const a = document.createElement('a')
   a.href = url
   a.download = 'daily-tracker-backup.json'
+  document.body.appendChild(a)
   a.click()
-  URL.revokeObjectURL(url)
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
   return { success: true, data: jsonString }
 }
 
-const importData = async (jsonString = null) => {
-  if (isElectron() && !jsonString) {
-    return await window.electronAPI.importData()
+// Keep one recovery copy outside the dashboard record so a restore cannot overwrite it.
+export async function recoveryBackup(backup) {
+  if (backup !== undefined) {
+    await withStore('readwrite', store => store.put({ id: 'recoveryBackup', backup }))
+    return
   }
-  
-  if (jsonString) {
-    try {
-      const data = JSON.parse(jsonString)
-      await saveAll(data)
-      return { success: true, data }
-    } catch (error) {
-      return { success: false, error: error.message }
-    }
-  }
-  
-  // File upload for web
-  return new Promise((resolve) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = '.json'
-    input.onchange = async (e) => {
-      const file = e.target.files[0]
-      if (file) {
-        try {
-          const text = await file.text()
-          const data = JSON.parse(text)
-          await saveAll(data)
-          resolve({ success: true, data })
-        } catch (error) {
-          resolve({ success: false, error: error.message })
-        }
-      } else {
-        resolve({ success: false })
-      }
-    }
-    input.click()
-  })
-}
-
-// Clear all data
-const clearAll = async () => {
-  return await saveAll({})
+  return (await withStore('readonly', store => store.get('recoveryBackup')))?.backup
 }
 
 export const storage = {
   // Core operations
   getAll,
-  saveAll,
+  updateData,
+  replaceAll,
+  getRememberItems,
+  updateRememberItems,
   
   // Date-specific operations
   getDateData,
@@ -539,6 +435,7 @@ export const storage = {
   // Fixed habits list
   getFixedHabitsList,
   saveFixedHabitsList,
+  saveFixedHabitsForDay,
   
   // Notes
   getNotes,
@@ -579,6 +476,7 @@ export const storage = {
   // Study Sessions
   getStudySessions,
   saveStudySessions,
+  addStudySessions,
   
   // Misfits
   getMisfitsEpisodes,
@@ -604,10 +502,7 @@ export const storage = {
   getCustomMockTests,
   saveCustomMockTests,
   
-  // Backup/Restore
-  exportData,
-  importData,
-  clearAll
+  exportData
 }
 
 export default storage

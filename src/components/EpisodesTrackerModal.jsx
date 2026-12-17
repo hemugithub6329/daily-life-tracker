@@ -1,8 +1,12 @@
+import ModalDialog from './ModalDialog.jsx'
 import { useEffect, useState } from 'react'
 import storage from '../utils/fileStorage.js'
 import { emit, EVENTS } from '../utils/events.js'
 import pyqPapersData from '../data/pyq-papers-data.json'
 import { useAppBackHandler } from '../utils/backNavigation.js'
+import EpisodeNotesFiles from './EpisodeNotesFiles.jsx'
+import { episodeLibrary } from '../utils/episodeLibrary.js'
+import { episodeLibraryId } from '../utils/episodeLibraryFormat.mjs'
 
 const GS_SUBJECTS = [
   { id: 'history', name: 'History (Ancient, Medieval, Modern)', lessonCount: 61, color: 'bg-violet-500', lightColor: 'bg-violet-100', textColor: 'text-violet-700', itemType: 'Episode', isDefault: true },
@@ -57,21 +61,21 @@ const DEFAULTS = {
 }
 
 const CATEGORY_STORAGE = {
-  gs: ['getCustomMisfitsSubjects', 'saveCustomMisfitsSubjects'],
-  psir: ['getCustomPSIRSeasons', 'saveCustomPSIRSeasons'],
-  pyq: ['getCustomPYQYears', 'saveCustomPYQYears'],
-  mock: ['getCustomMockTests', 'saveCustomMockTests']
+  gs: 'customMisfitsSubjects',
+  psir: 'customPSIRSeasons',
+  pyq: 'customPYQYears',
+  mock: 'customMockTests'
 }
 
 const STATUS_STORAGE = {
-  gs: ['getMisfitsEpisodes', 'saveMisfitsEpisodes'],
-  psir: ['getPSIREpisodes', 'savePSIREpisodes'],
-  pyq: ['getPYQEpisodes', 'savePYQEpisodes'],
-  mock: ['getMockEpisodes', 'saveMockEpisodes']
+  gs: 'misfitsEpisodes',
+  psir: 'psirEpisodes',
+  pyq: 'pyqEpisodes',
+  mock: 'mockEpisodes'
 }
 
 const TAB_DETAILS = {
-  gs: { title: 'Misfits GS', addLabel: 'Add New Subject', itemType: 'Episode' },
+  gs: { title: 'GS Subjects', addLabel: 'Add New Subject', itemType: 'Episode' },
   psir: { title: 'PSIR', addLabel: 'Add New Season', itemType: 'Episode' },
   pyq: { title: "PYQ's", addLabel: 'Add New Paper Set', itemType: 'Paper' },
   mock: { title: 'Mock Tests', addLabel: 'Add New Mock Test', itemType: 'Paper' }
@@ -85,6 +89,7 @@ const DEFAULT_SECTIONS = Object.entries(TAB_DETAILS).map(([id, details]) => ({
 }))
 
 const createId = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const folderKey = (category, item) => JSON.stringify([category.id, item.id])
 
 const getItems = (category, tab) => {
   if (Array.isArray(category.items)) return category.items
@@ -105,6 +110,10 @@ const getItemKey = (tab, category, item) => {
   if (tab === 'pyq') return item.statusKey || String(item.id)
   return `${category.id}-${item.id}`
 }
+
+const normalizeStatuses = statuses => Object.fromEntries(Object.entries(statuses).map(([key, status]) => [
+  key, { completed: 'mastered', wrong: 'revision', none: 'not-started' }[status] || status
+]))
 
 const mergeCategories = (defaults, saved = []) => {
   const savedById = new Map(saved.map(category => [category.id, category]))
@@ -132,6 +141,19 @@ const sameCategory = (category, defaultCategory) => {
   return JSON.stringify(current) === JSON.stringify(original)
 }
 
+function savedCategories(tab, categories) {
+  const defaults = new Map(DEFAULTS[tab].map(category => [category.id, category]))
+  const ids = new Set(categories.map(category => category.id))
+  return [
+    ...categories.filter(category => !category.isDefault || !sameCategory(category, defaults.get(category.id))),
+    ...DEFAULTS[tab].filter(category => !ids.has(category.id)).map(category => ({ id: category.id, deleted: true }))
+  ]
+}
+
+async function storeTracker(change) {
+  if (await storage.updateData(change) !== true) throw new Error('Tracker changes could not be saved.')
+}
+
 function EpisodesTrackerModal({ onClose }) {
   const [activeTab, setActiveTab] = useState('gs')
   const [isEditMode, setIsEditMode] = useState(false)
@@ -155,8 +177,13 @@ function EpisodesTrackerModal({ onClose }) {
   const [editItemName, setEditItemName] = useState('')
   const [newItemNames, setNewItemNames] = useState({})
   const [deleteConfirm, setDeleteConfirm] = useState(null)
+  const [deleting, setDeleting] = useState(false)
+  const [libraryTarget, setLibraryTarget] = useState(null)
+  const [filledFolders, setFilledFolders] = useState(null)
   const [errorMessage, setErrorMessage] = useState('')
+  const activeCards = categories[activeTab]
   useAppBackHandler(() => {
+    if (deleting) return true
     if (deleteConfirm) setDeleteConfirm(null)
     else onClose()
     return true
@@ -169,29 +196,53 @@ function EpisodesTrackerModal({ onClose }) {
     })
   }, [])
 
+  useEffect(() => {
+    if (libraryTarget || deleting) return
+    let current = true
+    setFilledFolders(null)
+    async function readIndicators() {
+      try {
+        const folders = await episodeLibrary.folders()
+        const filled = new Set(folders.filter(folder => folder.note.trim() || folder.files.length).map(folder => folder.id))
+        const keys = new Set()
+        if (filled.size) {
+          await Promise.all((activeCards || []).flatMap(category => getItems(category, activeTab).map(async item => {
+            if (filled.has(await episodeLibraryId(activeTab, category.id, item))) keys.add(folderKey(category, item))
+          })))
+        }
+        if (current) setFilledFolders(keys)
+      } catch (error) {
+        if (current) setFilledFolders(null)
+        console.error('Could not read episode folder indicators:', error)
+      }
+    }
+    void readIndicators()
+    window.addEventListener('focus', readIndicators)
+    return () => { current = false; window.removeEventListener('focus', readIndicators) }
+  }, [activeCards, activeTab, deleting, libraryTarget])
+
   const loadData = async () => {
     const categoryData = {}
     const statusData = {}
     const allData = await storage.getAll()
     const savedSections = Array.isArray(allData.episodeTrackerSections) ? allData.episodeTrackerSections : []
-    await Promise.all(Object.keys(DEFAULTS).map(async tab => {
-      const [categoryGetter, statusGetter] = [CATEGORY_STORAGE[tab][0], STATUS_STORAGE[tab][0]]
-      categoryData[tab] = await storage[categoryGetter]?.() || []
-      statusData[tab] = await storage[statusGetter]?.() || {}
-    }))
+    for (const tab of Object.keys(DEFAULTS)) {
+      categoryData[tab] = allData[CATEGORY_STORAGE[tab]] || []
+      statusData[tab] = allData[STATUS_STORAGE[tab]] || {}
+    }
 
-    Object.entries(statusData.gs).forEach(([key, status]) => {
-      if (status === 'completed') statusData.gs[key] = 'mastered'
-      else if (status === 'wrong') statusData.gs[key] = 'revision'
-      else if (status === 'none' || status === undefined) statusData.gs[key] = 'not-started'
-    })
+    statusData.gs = normalizeStatuses(statusData.gs)
 
     const sectionById = new Map(savedSections.map(section => [section.id, section]))
     const activeDefaultSections = DEFAULT_SECTIONS.flatMap(section => {
       const saved = sectionById.get(section.id)
       if (saved?.deleted) return []
       sectionById.delete(section.id)
-      return [{ ...section, ...(saved || {}) }]
+      return [{
+        ...section,
+        ...(saved || {}),
+        ...(saved?.title === 'Misfits GS' ? { title: section.title } : {})
+      }]
     })
     const customSections = savedSections.filter(section => !section.isDefault && !section.deleted)
     const nextCategories = Object.fromEntries(
@@ -210,8 +261,7 @@ function EpisodesTrackerModal({ onClose }) {
     }
   }
 
-  const saveSectionConfig = async (updatedSections) => {
-    const allData = await storage.getAll()
+  const saveSectionConfig = (updatedSections, removedDefault) => storeTracker(allData => {
     const configById = new Map(updatedSections.map(section => [section.id, section]))
     ;(allData.episodeTrackerSections || []).forEach(section => {
       if (section.deleted && !configById.has(section.id)) {
@@ -219,46 +269,41 @@ function EpisodesTrackerModal({ onClose }) {
       }
     })
     allData.episodeTrackerSections = [...configById.values()]
-    await storage.saveAll(allData)
-  }
-
-  const saveCategories = async (tab, updated) => {
-    if (CATEGORY_STORAGE[tab]) {
-      const defaultById = new Map(DEFAULTS[tab].map(category => [category.id, category]))
-      const updatedIds = new Set(updated.map(category => category.id))
-      const saved = updated.filter(category => {
-        if (!category.isDefault) return true
-        return !sameCategory(category, defaultById.get(category.id))
-      })
-
-      DEFAULTS[tab].forEach(category => {
-        if (!updatedIds.has(category.id)) saved.push({ id: category.id, deleted: true })
-      })
-      await storage[CATEGORY_STORAGE[tab][1]](saved)
-    } else {
-      const updatedSections = sections.map(section => section.id === tab
-        ? { ...section, categories: updated }
-        : section)
-      await saveSectionConfig(updatedSections)
-      setSections(updatedSections)
+    if (removedDefault) {
+      allData[CATEGORY_STORAGE[removedDefault]] = savedCategories(removedDefault, [])
+      allData[STATUS_STORAGE[removedDefault]] = {}
     }
-    setCategories(previous => ({ ...previous, [tab]: updated }))
-    emit(EVENTS.MISFITS_UPDATED, { [tab]: updated })
+  })
+
+  async function saveTab(tab, { cards, changeStatus }) {
+    let statuses
+    let sectionPatch
+    await storeTracker(data => {
+      if (CATEGORY_STORAGE[tab]) {
+        if (cards) data[CATEGORY_STORAGE[tab]] = savedCategories(tab, cards)
+        if (changeStatus) {
+          const current = data[STATUS_STORAGE[tab]] || {}
+          data[STATUS_STORAGE[tab]] = statuses = changeStatus(tab === 'gs' ? normalizeStatuses(current) : current)
+        }
+      } else {
+        const current = data.episodeTrackerSections?.find(section => section.id === tab)
+        if (!current || current.deleted) throw new Error('This Tracker section is no longer available.')
+        sectionPatch = {}
+        if (cards) sectionPatch.categories = cards
+        if (changeStatus) sectionPatch.episodes = statuses = changeStatus(current.episodes || {})
+        data.episodeTrackerSections = data.episodeTrackerSections.map(section =>
+          section.id === tab ? { ...section, ...sectionPatch } : section)
+      }
+    })
+    if (sectionPatch) {
+      setSections(previous => previous.map(section => section.id === tab ? { ...section, ...sectionPatch } : section))
+    }
+    if (cards) setCategories(previous => ({ ...previous, [tab]: cards }))
+    if (statuses) setEpisodes(previous => ({ ...previous, [tab]: statuses }))
+    emit(EVENTS.MISFITS_UPDATED, { [tab]: cards || statuses })
   }
 
-  const saveEpisodes = async (tab, updated) => {
-    if (STATUS_STORAGE[tab]) {
-      await storage[STATUS_STORAGE[tab][1]](updated)
-    } else {
-      const updatedSections = sections.map(section => section.id === tab
-        ? { ...section, episodes: updated }
-        : section)
-      await saveSectionConfig(updatedSections)
-      setSections(updatedSections)
-    }
-    setEpisodes(previous => ({ ...previous, [tab]: updated }))
-    emit(EVENTS.MISFITS_UPDATED, { [tab]: updated })
-  }
+  const saveCategories = (tab, cards) => saveTab(tab, { cards })
 
   const addSection = async (event) => {
     event.preventDefault()
@@ -325,15 +370,18 @@ function EpisodesTrackerModal({ onClose }) {
 
   const toggleItemStatus = async (category, item) => {
     const statusKey = getItemKey(activeTab, category, item)
-    const currentStatus = episodes[activeTab][statusKey] || 'not-started'
     const nextStatus = {
       'not-started': 'reading',
       reading: 'revision',
       revision: 'mastered',
-      mastered: 'not-started'
-    }[currentStatus]
+      mastered: 'not-started',
+      completed: 'not-started',
+      wrong: 'mastered'
+    }
     try {
-      await saveEpisodes(activeTab, { ...episodes[activeTab], [statusKey]: nextStatus })
+      await saveTab(activeTab, { changeStatus: current => ({
+        ...current, [statusKey]: nextStatus[current[statusKey]] || 'reading'
+      }) })
       setErrorMessage('')
     } catch (error) {
       console.error('Failed to update episode status:', error)
@@ -348,6 +396,7 @@ function EpisodesTrackerModal({ onClose }) {
     const id = createId('custom')
     const items = Array.from({ length: initialItemCount }, (_, index) => ({
       id: activeTab === 'pyq' ? createId('paper') : index + 1,
+      libraryId: crypto.randomUUID(),
       name: `${newItemType.trim()} ${index + 1}`
     }))
     const category = {
@@ -411,7 +460,7 @@ function EpisodesTrackerModal({ onClose }) {
     const nextId = activeTab === 'pyq'
       ? createId('paper')
       : Math.max(0, ...items.map(item => Number(item.id) || 0)) + 1
-    const updatedItems = [...items, { id: nextId, name }]
+    const updatedItems = [...items, { id: nextId, name, libraryId: crypto.randomUUID() }]
     const updatedCategory = {
       ...category,
       items: updatedItems,
@@ -459,10 +508,9 @@ function EpisodesTrackerModal({ onClose }) {
       if (activeTab !== 'pyq' && key.startsWith(`${category.id}-`)) delete updatedEpisodes[key]
     })
     try {
-      await saveCategories(activeTab, updatedCategories)
-      await saveEpisodes(activeTab, updatedEpisodes)
-      setDeleteConfirm(null)
+      await saveTab(activeTab, { cards: updatedCategories, changeStatus: () => updatedEpisodes })
       setErrorMessage('')
+      return true
     } catch (error) {
       console.error('Failed to delete tracker category:', error)
       setErrorMessage('Could not delete this card. Please try again.')
@@ -476,14 +524,7 @@ function EpisodesTrackerModal({ onClose }) {
       ? sections.map(item => item.id === section.id ? { ...item, deleted: true } : item)
       : sections.filter(item => item.id !== section.id)
     try {
-      await saveSectionConfig(updatedSections)
-
-      if (CATEGORY_STORAGE[section.id]) {
-        await storage[CATEGORY_STORAGE[section.id][1]](
-          DEFAULTS[section.id].map(category => ({ id: category.id, deleted: true }))
-        )
-        await storage[STATUS_STORAGE[section.id][1]]({})
-      }
+      await saveSectionConfig(updatedSections, CATEGORY_STORAGE[section.id] ? section.id : null)
 
       setSections(updatedSections.filter(item => !item.deleted))
       setCategories(previous => ({ ...previous, [section.id]: [] }))
@@ -492,8 +533,8 @@ function EpisodesTrackerModal({ onClose }) {
         const nextSection = sections.find(item => item.id !== section.id && !item.deleted)
         if (nextSection) setActiveTab(nextSection.id)
       }
-      setDeleteConfirm(null)
       setErrorMessage('')
+      return true
     } catch (error) {
       console.error('Failed to delete tracker section:', error)
       setErrorMessage('Could not delete this section. Please try again.')
@@ -515,12 +556,12 @@ function EpisodesTrackerModal({ onClose }) {
         updatedEpisodes[getItemKey(activeTab, category, current)]
       ]))
       oldKeys.forEach(key => delete updatedEpisodes[key])
-      updatedItems = remainingItems.map((current, index) => {
-        const updatedItem = { ...current, id: index + 1 }
+      updatedItems = await Promise.all(remainingItems.map(async (current, index) => {
+        const updatedItem = { ...current, id: index + 1, libraryId: await episodeLibraryId(activeTab, category.id, current) }
         const status = oldStatusById.get(String(current.id))
         if (status) updatedEpisodes[getItemKey(activeTab, category, updatedItem)] = status
         return updatedItem
-      })
+      }))
     }
 
     const updatedCategory = {
@@ -530,20 +571,60 @@ function EpisodesTrackerModal({ onClose }) {
       paperCount: updatedItems.length
     }
     try {
-      await saveCategories(activeTab, categories[activeTab].map(current =>
-        current.id === category.id ? updatedCategory : current
-      ))
-      await saveEpisodes(activeTab, updatedEpisodes)
+      await saveTab(activeTab, {
+        cards: categories[activeTab].map(current => current.id === category.id ? updatedCategory : current),
+        changeStatus: () => updatedEpisodes
+      })
       setErrorMessage('')
+      return true
     } catch (error) {
       console.error('Failed to delete tracker item:', error)
       setErrorMessage('Could not delete this item. Please try again.')
     }
   }
 
-  const handleBackdropClick = (event) => {
-    if (event.target === event.currentTarget) onClose()
+  const openEpisodeFolder = async (category, item) => {
+    try {
+      setLibraryTarget({
+        id: await episodeLibraryId(activeTab, category.id, item),
+        title: item.name,
+        context: `${sections.find(section => section.id === activeTab)?.title || activeTab} / ${category.name}`,
+        archived: false
+      })
+    } catch {
+      setErrorMessage('Could not open the episode folder.')
+    }
   }
+
+  const confirmTrackerDelete = async () => {
+    if (deleting) return
+    setDeleting(true)
+    setErrorMessage('')
+    const { sectionId, categoryId, item, removeFiles } = deleteConfirm
+    const tab = sectionId || activeTab
+    const group = sectionId ? categories[tab] : categories[tab].filter(category => category.id === categoryId)
+    try {
+      const ids = await Promise.all(group.flatMap(category => (item ? [item] : getItems(category, tab))
+        .map(episode => episodeLibraryId(tab, category.id, episode))))
+      const removed = sectionId ? await deleteSection() : item && group[0]
+        ? await deleteItem(group[0], item) : await deleteCategory()
+      if (!removed) return
+      setDeleteConfirm(null)
+      try {
+        await episodeLibrary.retire(ids, Boolean(removeFiles))
+      } catch (failure) {
+        console.error('Could not finish organizing the episode library:', failure)
+        setErrorMessage('The tracker entry was deleted. Check Settings → Storage and Episode Library for any remaining notes and files.')
+      }
+    } catch (failure) {
+      console.error('Could not delete the tracker entry:', failure)
+      setErrorMessage('Could not delete this tracker entry. Please try again.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+
 
   const toggleEditMode = () => {
     if (isEditMode) {
@@ -573,17 +654,14 @@ function EpisodesTrackerModal({ onClose }) {
   }, { 'not-started': 0, reading: 0, revision: 0, mastered: 0 })
 
   return (
-    <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/50 animate-fade-in safe-area-top safe-area-bottom"
-      onClick={handleBackdropClick}
-    >
+    <ModalDialog open onClose={() => { if (!deleting) onClose() }} labelledBy="tracker-dialog-title" dismissOnBackdrop className="!p-0 safe-area-top safe-area-bottom">
       <div className="min-h-dvh p-0 pb-safe sm:min-h-0 sm:p-4">
         <div className="mx-auto min-h-dvh max-w-7xl overflow-hidden rounded-none bg-white shadow-2xl sm:my-8 sm:min-h-0 sm:rounded-xl">
           <div className="rounded-t-xl bg-gradient-to-r from-indigo-500 to-blue-500 p-4 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="flex items-center gap-3 text-lg font-bold text-white sm:text-2xl">
+              <h2 id="tracker-dialog-title" className="flex items-center gap-3 text-lg font-bold text-white sm:text-2xl">
                 <span aria-hidden="true">☑</span>
-                Episodes Tracker
+                Tracker
               </h2>
               <div className="flex items-center gap-2">
                 <button
@@ -805,6 +883,8 @@ function EpisodesTrackerModal({ onClose }) {
                         <div className="flex flex-1 flex-col bg-slate-50 p-3">
                           <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
                             {items.map(item => {
+                              const filled = filledFolders?.has(folderKey(category, item))
+                              const folderStatus = filled ? 'Has saved notes or files' : filledFolders ? 'Empty folder' : 'Notes and files'
                               const status = episodes[activeTab][getItemKey(activeTab, category, item)] || 'not-started'
                               const statusClass = status === 'mastered'
                                 ? 'border-emerald-400 bg-emerald-500 text-white'
@@ -834,13 +914,21 @@ function EpisodesTrackerModal({ onClose }) {
                                   ) : (
                                     <>
                                       <button
-                                        disabled={!isEditMode}
                                         onClick={() => toggleItemStatus(category, item)}
                                         title={`${item.name}: ${status.replace('-', ' ')}`}
-                                        className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-sm font-medium transition-colors ${statusClass} ${!isEditMode ? 'cursor-default' : ''}`}
+                                        className={`min-w-0 flex-1 cursor-pointer rounded-lg border px-3 py-2 text-left text-sm font-medium transition-colors ${statusClass}`}
                                       >
                                         <span className="block break-words">{item.name}</span>
                                         <span className="mt-0.5 block text-[10px] uppercase opacity-80">{status.replace('-', ' ')}</span>
+                                      </button>
+                                      <button type="button" onClick={() => void openEpisodeFolder(category, item)}
+                                        aria-label={`Notes and files for ${item.name}`} aria-description={folderStatus} title={folderStatus}
+                                        className={`relative grid h-11 w-11 shrink-0 place-items-center rounded-lg border ${filled ? 'border-teal-500 bg-teal-100 text-teal-900 hover:bg-teal-200' : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'}`}>
+                                        <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 7V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>
+                                          {filled && <path strokeLinecap="round" d="M8 12h8m-8 4h5"/>}
+                                        </svg>
+                                        {filled && <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full border border-white bg-teal-700" />}
                                       </button>
                                       {isEditMode && <button
                                         onClick={() => {
@@ -906,10 +994,11 @@ function EpisodesTrackerModal({ onClose }) {
           </div>
 
           <div className="flex flex-wrap justify-center gap-4 border-t bg-slate-50 px-4 py-4 text-xs sm:text-sm">
-            <span className="text-slate-500">{isEditMode ? 'Click an item to cycle its status:' : 'Viewing only · select Edit to change items or progress.'}</span>
+            <span className="text-slate-500">Tap or click an item to cycle its status:</span>
             <span className="font-medium text-blue-700">Reading</span>
             <span className="font-medium text-amber-700">Revision</span>
             <span className="font-medium text-emerald-700">Mastered</span>
+            <span className="font-medium text-teal-800">● Folder has saved content</span>
             <span className="font-medium text-slate-600">Not Started</span>
           </div>
           <div className="flex justify-center border-t p-4">
@@ -918,9 +1007,12 @@ function EpisodesTrackerModal({ onClose }) {
         </div>
       </div>
 
+      {libraryTarget && <EpisodeNotesFiles target={libraryTarget} onClose={() => setLibraryTarget(null)} />}
+
       {isEditMode && deleteConfirm && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
-          <div role="dialog" aria-modal="true" aria-labelledby="delete-tracker-title" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl">
+        <ModalDialog open onClose={() => { if (!deleting) setDeleteConfirm(null) }}
+          labelledBy="delete-tracker-title" className="open:grid open:place-items-center">
+          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl">
             <h3 id="delete-tracker-title" className="text-lg font-bold text-red-600">
               Delete {deleteConfirm.sectionId ? 'section' : deleteConfirm.item ? 'item' : 'card'}?
             </h3>
@@ -931,29 +1023,26 @@ function EpisodesTrackerModal({ onClose }) {
                 ? `Delete "${deleteConfirm.item.name}" and its progress?`
                 : 'Delete this card and all of its items and progress?'}
             </p>
+            <label className="mb-3 flex items-start gap-2 text-sm text-slate-700">
+              <input type="checkbox" className="mt-1" checked={Boolean(deleteConfirm.removeFiles)} disabled={deleting}
+                onChange={event => setDeleteConfirm({ ...deleteConfirm, removeFiles: event.target.checked })} />
+              Also permanently delete the associated notes and files
+            </label>
+            {!deleteConfirm.removeFiles && <p className="mb-3 text-xs text-slate-600">Saved folders will be archived in Settings → Storage and Episode Library.</p>}
+            {errorMessage && <p role="alert" className="mb-3 text-sm text-rose-700">{errorMessage}</p>}
             <div className="flex gap-3">
               <button
-                onClick={() => {
-                  if (deleteConfirm.sectionId) {
-                    deleteSection()
-                  } else if (deleteConfirm.item) {
-                    const category = categories[activeTab].find(item => item.id === deleteConfirm.categoryId)
-                    if (category) deleteItem(category, deleteConfirm.item)
-                    setDeleteConfirm(null)
-                  } else {
-                    deleteCategory()
-                  }
-                }}
-                className="flex-1 rounded-lg bg-red-500 px-4 py-2 font-semibold text-white hover:bg-red-600"
+                onClick={() => void confirmTrackerDelete()} disabled={deleting}
+                className="flex-1 rounded-lg bg-red-500 px-4 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
               >
-                Delete
+                {deleting ? 'Deleting…' : 'Delete'}
               </button>
-              <button onClick={() => setDeleteConfirm(null)} className="flex-1 rounded-lg bg-slate-400 px-4 py-2 font-semibold text-white hover:bg-slate-500">Cancel</button>
+              <button onClick={() => setDeleteConfirm(null)} disabled={deleting} className="flex-1 rounded-lg bg-slate-400 px-4 py-2 font-semibold text-white hover:bg-slate-500 disabled:opacity-50">Cancel</button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
-    </div>
+    </ModalDialog>
   )
 }
 

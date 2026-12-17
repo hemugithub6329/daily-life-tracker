@@ -6,10 +6,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readFile: () => ipcRenderer.invoke('read-file'),
   writeFile: (data) => ipcRenderer.invoke('write-file', data),
   getDataPath: () => ipcRenderer.invoke('get-data-path'),
+  episodeStorage: (operation, args) => ipcRenderer.invoke('episode-storage', operation, args),
   
   // Import/Export
-  exportData: () => ipcRenderer.invoke('export-data'),
-  importData: () => ipcRenderer.invoke('import-data'),
+  exportData: (data) => ipcRenderer.invoke('export-data', data),
   
   // Platform info
   isElectron: true,
