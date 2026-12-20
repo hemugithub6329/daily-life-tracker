@@ -3,6 +3,7 @@ import { ListItemActions, ManageButton } from '../../components/ListManageAction
 import { formatINR, formatPaiseForInput, parseINRToPaise } from './money.js'
 import { moneyId } from './moneyHistory.js'
 import { changePaymentNote, paymentNoteLabel } from './paymentNotes.js'
+import MoneyNotes from './MoneyNotes.jsx'
 
 const input = 'mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:border-indigo-700 focus:outline-indigo-700'
 const primary = 'min-h-11 rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50'
@@ -10,7 +11,24 @@ const secondary = 'min-h-11 rounded-lg px-3 py-2 text-sm font-semibold text-indi
 const empty = { person: '', direction: 'pay', amount: '', note: '' }
 const directions = [['pay', 'I need to pay'], ['receive', 'I’m waiting to receive']]
 
-export default function PaymentNotes({ data, onSave, busy }) {
+export default function PaymentNotes(props) {
+  const [view, setView] = useState('checklist')
+  return (
+    <div className="space-y-3">
+      <nav aria-label="Payment notes views" className="flex gap-1 rounded-xl border border-slate-200 bg-white p-1">
+        {[['checklist', 'Payment checklist'], ['notes', 'Money notes']].map(([id, title]) => (
+          <button key={id} type="button" disabled={props.busy} aria-pressed={view === id} onClick={() => setView(id)}
+            className={`min-h-11 flex-1 rounded-lg px-3 py-2 text-sm font-semibold ${view === id ? 'bg-indigo-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+            {title}
+          </button>
+        ))}
+      </nav>
+      {view === 'checklist' ? <PaymentChecklist {...props} /> : <MoneyNotes {...props} />}
+    </div>
+  )
+}
+
+function PaymentChecklist({ data, onSave, busy }) {
   const [managing, setManaging] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [checkingId, setCheckingId] = useState(null)

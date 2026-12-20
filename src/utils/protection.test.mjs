@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { hashPassword, verifyPassword } from './passwordUtils.js'
 import { changeNotesPassword, createNoteProtection, openNote, removeNotesPassword, unlockNotes, writeNote } from '../features/notes/notesVault.js'
 import { createEmptyPFLSData, loadPFLSData, lockPFLS, protectPFLS, savePFLSData, unprotectPFLS, unlockPFLS } from '../features/pfls/storage.js'
+import { changeMoneyNote } from '../features/pfls/moneyNotes.js'
 import { calculateRunningBalances } from '../features/pfls/ledger.js'
 import { nextAlarm } from '../features/alarms/schedule.js'
 import { makeBackup, readBackup } from './backupFormat.mjs'
@@ -70,12 +71,18 @@ test('encrypts Money records and keeps later ledger edits encrypted', async () =
   const unlocked = await unlockPFLS('money password')
   assert.equal(unlocked.transactions[0].amountPaise, 3550)
   unlocked.transactions[0].description = 'Updated private receipt'
-  await savePFLSData(unlocked)
+  const withNote = changeMoneyNote(unlocked, 'add-money-note', { id: 'note', title: 'Private notebook', text: 'Gave ₹100\nGave ₹50 extra' })
+  await savePFLSData(withNote)
   assert.equal(JSON.stringify(store).includes('Updated private receipt'), false)
-  assert.equal((await unlockPFLS('money password')).transactions[0].description, 'Updated private receipt')
-  await unprotectPFLS(unlocked, 'money password')
+  assert.equal(JSON.stringify(store).includes('Private notebook'), false)
+  lockPFLS()
+  const reopened = await unlockPFLS('money password')
+  assert.equal(reopened.transactions[0].description, 'Updated private receipt')
+  assert.deepEqual(reopened.moneyNotes, withNote.moneyNotes)
+  await unprotectPFLS(reopened, 'money password')
   assert.equal((await loadPFLSData()).locked, undefined)
   assert.equal(store.pfls.transactions[0].description, 'Updated private receipt')
+  assert.deepEqual(store.pfls.moneyNotes, withNote.moneyNotes)
 })
 
 test('week rollover keeps a repeating alarm in the future and archived expenses do not affect balances', () => {

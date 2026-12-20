@@ -1044,7 +1044,7 @@ function MoneySettings({ data, onSave, onConfirm, runExclusive, busy }) {
         <p className="mt-1 text-sm text-slate-600">Erase Money records and restore the default Money settings.</p>
         <button type="button" disabled={busy} className="mt-3 min-h-11 rounded-lg border border-rose-300 px-3 text-sm font-semibold text-rose-800 hover:bg-rose-50"
           onClick={() => onConfirm('Clear all Money data?',
-            'Erase transactions, starting balances, people, loans, payment notes, and History for every month. Money settings return to their defaults.',
+            'Erase transactions, starting balances, people, loans, payment notes, money notes, and History for every month. Money settings return to their defaults.',
             current => ({ ...createEmptyPFLSData(), protected: current.protected }),
             { label: 'Clear all Money data', onComplete: () => {
               setPreferences(createEmptyPFLSData().preferences)

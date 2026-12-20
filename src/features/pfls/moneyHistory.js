@@ -160,6 +160,16 @@ export function moneyHistory(data) {
           'restore-payment-note': 'Payment note restored'
         }[entry.action]
         break
+      case 'add-money-note':
+      case 'edit-money-note':
+      case 'delete-money-note':
+      case 'restore-money-note':
+        group = 'Payment notes'
+        title = {
+          'add-money-note': 'Money note added', 'edit-money-note': 'Money note updated',
+          'delete-money-note': 'Money note deleted', 'restore-money-note': 'Money note restored'
+        }[entry.action]
+        break
       case 'add-category':
       case 'add-payment-method':
       case 'update-preferences':

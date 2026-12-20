@@ -13,7 +13,7 @@ npm.cmd run dist:win
 
 The build output directory is `release-new\`:
 
-- `Daily Tracker Setup 1.6.1.exe` is the Windows installer.
+- `Daily Tracker Setup 1.6.2.exe` is the Windows installer.
 - `DailyTracker-Portable.exe` is the portable executable.
 
 For a signed Windows release, configure your signing certificate with Electron Builder and use `npx electron-builder --win nsis --publish never --config.forceCodeSigning=true` after building the web assets. This fails if signing is unavailable. The local installer can still be built without a certificate.

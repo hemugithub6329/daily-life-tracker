@@ -1,4 +1,5 @@
 import { validPaymentNotes } from '../features/pfls/paymentNotes.js'
+import { validMoneyNotes } from '../features/pfls/moneyNotes.js'
 
 const format = 'daily-life-tracker'
 const version = 1
@@ -44,6 +45,7 @@ function validMoney(value) {
   }
   return value.schemaVersion === 1 && object(value.openingAmounts)
     && optional(value.paymentNotes, validPaymentNotes)
+    && optional(value.moneyNotes, validMoneyNotes)
     && optional(value.hiddenHistoryBackfill, keys => arrayOf(keys, string))
     && optional(value.historyBackfillDisabled, flag => typeof flag === 'boolean')
     && arrayOf(value.transactions, item => object(item) && string(item.id)

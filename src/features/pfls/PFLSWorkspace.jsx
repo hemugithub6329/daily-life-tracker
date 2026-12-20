@@ -305,7 +305,7 @@ function PFLSWorkspace({ onClose }) {
                 )}
                 {!!data.transactions.length && <button type="button" disabled={busy} className={secondary + ' text-rose-800'}
                   onClick={() => confirmChange('Clear all transactions?',
-                    'Erase active and archived transactions for every month and remove their entries from History. To clear starting balances, loans, and payment notes as well, use Clear all Money data in Money settings.',
+                    'Erase active and archived transactions for every month and remove their entries from History. To clear starting balances, loans, payment notes, and money notes as well, use Clear all Money data in Money settings.',
                     deleteTransactions, { label: 'Clear transactions', onComplete: () => setShowArchived(false) })}>Clear transactions</button>}
                 </div>
               </header>

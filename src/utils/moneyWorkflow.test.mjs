@@ -8,6 +8,7 @@ import { clearPeopleAndLoans, deleteLoans, deleteTransactions } from '../feature
 import { createEmptyPFLSData } from '../features/pfls/storage.js'
 import { simpleInterest } from '../features/pfls/interest.js'
 import { changePaymentNote } from '../features/pfls/paymentNotes.js'
+import { changeMoneyNote } from '../features/pfls/moneyNotes.js'
 import { makeBackup, readBackup } from './backupFormat.mjs'
 
 const transaction = (id, direction, amountPaise, overrides = {}) => ({
@@ -45,6 +46,32 @@ test('payment notes survive backups and can be edited, cleared, and restored wit
   assert.throws(() => readBackup(JSON.stringify({ pfls: { ...restored, paymentNotes: [owed, owed] } })), /invalid data for pfls/)
   assert.deepEqual(changePaymentNote(restored, 'delete-payment-note', owed).paymentNotes, [revised])
   assert.throws(() => changePaymentNote(cleared, 'edit-payment-note', owed), /no longer in your list/)
+})
+
+test('money notes support multiple entries, appended details, editing, deletion and backup recovery', () => {
+  const initial = { ...createEmptyPFLSData(), transactions: [transaction('salary', 'in', 20000)] }
+  const reminder = { id: 'pay', person: 'Asha', direction: 'pay', amountPaise: null, note: '' }
+  initial.paymentNotes.push(reminder)
+  delete initial.moneyNotes // The previous version did not have this field.
+  const first = { id: 'a', title: 'Ravi', text: 'Gave ₹2,000' }
+  const second = { id: 'b', title: '', text: 'Remember the receipt.' }
+  const added = changeMoneyNote(changeMoneyNote(initial, 'add-money-note', first), 'add-money-note', second)
+  const edited = changeMoneyNote(added, 'edit-money-note', { ...first, text: first.text + '\nGave ₹500 extra' }, new Date('2026-12-21'))
+  const saved = edited.moneyNotes[0]
+  assert.equal(saved.text, 'Gave ₹2,000\nGave ₹500 extra')
+  assert.equal(saved.createdAt, added.moneyNotes[0].createdAt)
+  assert.equal(saved.updatedAt, '2026-12-21T00:00:00.000Z')
+  assert.equal(monthlyLedger(edited, '2026-12').net, 20000)
+  assert.deepEqual(edited.paymentNotes, [reminder])
+  const deleted = changeMoneyNote(edited, 'delete-money-note', saved)
+  assert.equal(deleted.moneyNotes.length, 1)
+  const restored = changeMoneyNote(deleted, 'restore-money-note', saved)
+  assert.deepEqual(restored.moneyNotes, [edited.moneyNotes[1], saved])
+  assert.equal(moneyHistory(restored).filter(event => event.group === 'Payment notes').length, 5)
+  assert.deepEqual(readBackup(JSON.stringify(makeBackup({ pfls: restored }, null))).data.pfls.moneyNotes, restored.moneyNotes)
+  assert.throws(() => readBackup(JSON.stringify({ pfls: { ...restored, moneyNotes: [saved, saved] } })), /invalid data for pfls/)
+  assert.throws(() => changeMoneyNote(restored, 'add-money-note', first), /already saved/)
+  assert.throws(() => changeMoneyNote(deleted, 'edit-money-note', saved), /has been deleted/)
 })
 
 test('both legacy ledgers share the same dated totals and one optional starting balance', () => {

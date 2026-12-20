@@ -1,6 +1,7 @@
 import storage from '../../utils/fileStorage.js'
 import { newDataKey, openRecord, sealRecord, unwrapDataKey, verifyPassword, wrapDataKey } from '../../utils/passwordUtils.js'
 import { validPaymentNotes } from './paymentNotes.js'
+import { validMoneyNotes } from './moneyNotes.js'
 
 const STORAGE_KEY = 'pfls'
 const passwordPurpose = 'money password'
@@ -51,6 +52,7 @@ export const createEmptyPFLSData = () => ({
   loans: [],
   loanRepayments: [],
   paymentNotes: [],
+  moneyNotes: [],
   calculatorHistory: [],
   auditEvents: [],
   preferences: {
@@ -68,6 +70,9 @@ function normalize(stored) {
   }
   if (stored.paymentNotes !== undefined && !validPaymentNotes(stored.paymentNotes)) {
     throw new Error('Money contains payment notes that could not be read.')
+  }
+  if (stored.moneyNotes !== undefined && !validMoneyNotes(stored.moneyNotes)) {
+    throw new Error('Money contains notebook entries that could not be read.')
   }
 
   const transactions = stored.transactions.map(transaction => {
@@ -169,7 +174,8 @@ export async function storedPFLS() {
 export const savePFLSData = async (pFLSData) => {
   if (!isRecord(pFLSData) || pFLSData.schemaVersion !== 1 ||
       !Array.isArray(pFLSData.transactions) || !isRecord(pFLSData.openingAmounts) ||
-      (pFLSData.paymentNotes !== undefined && !validPaymentNotes(pFLSData.paymentNotes))) {
+      (pFLSData.paymentNotes !== undefined && !validPaymentNotes(pFLSData.paymentNotes)) ||
+      (pFLSData.moneyNotes !== undefined && !validMoneyNotes(pFLSData.moneyNotes))) {
     throw new Error('PFLS data could not be saved because its format is invalid.')
   }
 

@@ -30,7 +30,7 @@ export default function MoneyHistory({ data, onConfirm, busy }) {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 id="money-history" className="text-xl font-bold text-slate-900">Money history</h2>
-            <p className="mt-1 text-sm text-slate-600">See saved transactions and changes to balances, loans, and payment notes.</p>
+            <p className="mt-1 text-sm text-slate-600">See saved transactions and changes to balances, loans, payment notes, and money notes.</p>
           </div>
           {!!history.length && <div className="flex flex-wrap gap-1">
             <ManageButton active={managing} label="money history" disabled={busy} onClick={() => setManaging(value => !value)} />

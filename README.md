@@ -6,14 +6,14 @@ Daily Life Tracker helps you plan your day, track study and habits, save notes, 
 
 | Device | Ready-to-use download |
 | --- | --- |
-| Windows PC (x64) | [Download the Windows installer (.exe)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.1/Daily-Tracker-Setup-1.6.1.exe) |
-| Android phone or tablet (Android 7.0 or newer) | [Download the Android app (.apk)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.1/Daily-Tracker-1.6.1.apk) |
+| Windows PC (x64) | [Download the Windows installer (.exe)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.2/Daily-Tracker-Setup-1.6.2.exe) |
+| Android phone or tablet (Android 7.0 or newer) | [Download the Android app (.apk)](https://github.com/hemugithub6329/daily-life-tracker/releases/download/v1.6.2/Daily-Tracker-1.6.2.apk) |
 
 On Windows, open the downloaded `.exe`, follow the installer, then open **Daily Tracker** from the Start menu. This installer is unsigned.
 
 On Android, open the downloaded `.apk` from **Downloads** and tap **Install**, then **Open**. If Android asks you to allow installs from the app that opened the file, follow its install prompt. The APK uses a development signing key. If your phone reports that an existing copy uses a different key, export both backups from the old app before replacing it. [Android install help](https://support.google.com/android/answer/9457058?hl=en)
 
-See [the v1.6.1 release](https://github.com/hemugithub6329/daily-life-tracker/releases/tag/v1.6.1) for release notes and file checksums.
+See [the v1.6.2 release](https://github.com/hemugithub6329/daily-life-tracker/releases/tag/v1.6.2) for release notes and file checksums.
 
 ## Run or build it yourself
 
@@ -37,6 +37,7 @@ On Android, grant exact-alarm and notification access in **Time & Study → Alar
 - **Calendar and notes:** navigate dates, see habit and study-target progress, and create daily notes.
 - **Episode trackers:** track episodes and progress for supported trackers, including Misfits, PSIR, PYQ, and mock tests.
 - **Money workspace** has one monthly transaction list with an optional starting balance, quick expenses, Borrow & lend, Payment notes, an Interest calculator, and History. Use **More** for search, the Money calendar, and Money settings, including Money-only JSON backups and CSV, Excel, and PDF transaction exports. Clear transactions, people and loans, or activity history from their own screens, or reset the entire Money workspace in Money settings.
+- **Money notes:** open **Money → Payment notes → Money notes** to create a notebook entry for payments, extra amounts, and any other money-related details. Add more lines with **Add update**, search your saved notes, and select **Manage** to edit or delete an entry. Notes are included in Money and tracker backups.
 - **Goals and countdown:** manage goals and a countdown.
 - **Quotes:** manage motivational quotes shown in the app.
 - **Things to Remember:** keep errands, reminders, and notes in a list below Daily Home Tasks. Entries stay visible across dates. Check an item to remove it when finished. The list is separate from daily progress.
@@ -137,7 +138,7 @@ When the build finishes, open the output folder.
 Invoke-Item -LiteralPath .\release-new
 ```
 
-Open **Daily Tracker Setup 1.6.1.exe** to install the app. **DailyTracker-Portable.exe** opens the portable app directly. You can also build the portable file by itself.
+Open **Daily Tracker Setup 1.6.2.exe** to install the app. **DailyTracker-Portable.exe** opens the portable app directly. You can also build the portable file by itself.
 
 ```powershell
 npm.cmd run dist:portable
