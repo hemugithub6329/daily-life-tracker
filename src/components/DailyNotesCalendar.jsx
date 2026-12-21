@@ -14,6 +14,7 @@ import {
   isSameDay
 } from 'date-fns'
 import { fixedHabitsForDay, formatDate, getToday, habitStats } from '../utils/dateUtils.js'
+import { checklistStats, dailyChecklistForDate } from '../utils/dailyChecklist.js'
 import { emit, on, NOTES_UPDATED, EVENTS } from '../utils/events.js'
 import NoteSecurityDialog from '../features/notes/NoteSecurityDialog.jsx'
 import { readNoteRecord, readNoteSecurity } from '../features/notes/notesVault.js'
@@ -104,12 +105,7 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
   }
 
   const getDayStudyTargetStats = day => {
-    const targets = records[formatDate(day)]?.studyTargets ?? []
-    const completed = targets.filter(target => target.completed).length
-    return {
-      completed, total: targets.length,
-      percentage: targets.length ? Math.round(completed / targets.length * 100) : 0
-    }
+    return checklistStats(dailyChecklistForDate(records, formatDate(day), 'studyTargets'))
   }
 
   const handlePrevMonth = () => {
@@ -244,11 +240,13 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                   const targetStats = getDayStudyTargetStats(day)
                   const progressStats = viewMode === 'habits' ? habitStats : targetStats
                   const progressName = viewMode === 'habits' ? 'habits' : 'study targets'
+                  const hasProgress = progressStats.completed > 0
+                  const progressLabel = hasProgress ? `: ${progressStats.completed}/${progressStats.total} ${progressName}` : ''
                   const borderClass = isSelectedDate
                     ? 'border-violet-600'
                     : isToday
                       ? 'border-blue-500'
-                      : progressStats.total > 0
+                      : hasProgress
                         ? 'border-emerald-300'
                         : dayHasNote
                           ? 'border-amber-300'
@@ -271,16 +269,16 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                         ${isCurrentMonth ? 'bg-white hover:bg-slate-50' : 'bg-slate-50 text-slate-400'}
                         ${borderClass} ${highlightClass}
                       `}
-                      title={`${format(day, 'MMM d')}${isToday ? ' • Today' : ''}${isSelectedDate ? ' • Viewing date' : ''}: ${progressStats.completed}/${progressStats.total} ${progressName}${dayHasNote ? ' • Has note' : ''}`}
-                      aria-label={`${format(day, 'MMMM d, yyyy')}${isToday ? ', today' : ''}${isSelectedDate ? ', selected date' : ''}`}
+                      title={`${format(day, 'MMM d')}${isToday ? ' • Today' : ''}${isSelectedDate ? ' • Viewing date' : ''}${progressLabel}${dayHasNote ? ' • Has note' : ''}`}
+                      aria-label={`${format(day, 'MMMM d, yyyy')}${isToday ? ', today' : ''}${isSelectedDate ? ', selected date' : ''}${progressLabel}`}
                     >
-                      {progressStats.percentage > 0 && (
+                      {hasProgress && (
                         <div
                           aria-hidden="true"
                           className={`absolute bottom-0 left-0 right-0 motion-safe:transition-[height,background-color] ${
                             progressShades[Math.floor(progressStats.percentage / 25)]
                           }`}
-                          style={{ height: `${progressStats.percentage}%` }}
+                          style={{ height: `${Math.max(1, progressStats.percentage)}%` }}
                         ></div>
                       )}
 
@@ -306,13 +304,13 @@ function DailyNotesCalendar({ fixedHabits, selectedDate, onClose, onDayClick, on
                       </div>
 
                       <div className="flex flex-col items-center gap-0.5 mt-auto relative z-10">
-                        {progressStats.total > 0 && (
+                        {hasProgress && (
                           <>
                             <span className="text-[10px] sm:text-xs font-semibold text-slate-950">
                               {progressStats.completed}/{progressStats.total}
                             </span>
                             <span className="text-[9px] sm:text-[10px] font-medium text-slate-950">
-                              {progressStats.percentage}%
+                              {progressStats.percentage || '<1'}%
                             </span>
                           </>
                         )}

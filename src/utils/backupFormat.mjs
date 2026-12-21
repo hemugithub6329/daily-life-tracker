@@ -1,5 +1,6 @@
 import { validPaymentNotes } from '../features/pfls/paymentNotes.js'
 import { validMoneyNotes } from '../features/pfls/moneyNotes.js'
+import { checklistCheckFields } from './dailyChecklist.js'
 
 const format = 'daily-life-tracker'
 const version = 1
@@ -27,6 +28,12 @@ const date = value => string(value) && legacyDate.test(value)
 const safeDate = value => {
   try { return date(value) } catch { return false }
 }
+const uniqueIds = value => arrayOf(value, id => string(id) && id.trim()) && new Set(value).size === value.length
+const validChecklistPlans = value => object(value) && Object.entries(value).every(([kind, plans]) =>
+  Object.hasOwn(checklistCheckFields, kind) && arrayOf(plans, plan => object(plan) && safeDate(plan.date)
+    && arrayOf(plan.items, item => object(item) && string(item.id) && item.id.trim() && string(item.text) && item.text.trim())
+    && new Set(plan.items.map(item => item.id)).size === plan.items.length)
+  && new Set(plans.map(plan => plan.date)).size === plans.length)
 const trackerItem = value => object(value)
   && ((string(value.id) && value.id.length > 0) || Number.isSafeInteger(value.id))
   && optional(value.name, string)
@@ -58,12 +65,13 @@ function validMoney(value) {
 function validDay(value) {
   if (string(value)) return true // Very early backups stored the note under the date itself.
   return object(value) && Object.keys(value).some(key =>
-    ['habits', 'customHabits', 'notes', 'note', 'studyTargets', 'homeTasks', 'studySessions', 'isLocked', 'protectedNote'].includes(key))
+    ['habits', 'customHabits', 'notes', 'note', 'studyTargets', 'homeTasks', 'studySessions', 'isLocked', 'protectedNote', ...Object.values(checklistCheckFields)].includes(key))
     && optional(value.habits, object)
     && optional(value.notes, string)
     && optional(value.note, string)
     && optional(value.protectedNote, cipher)
     && optional(value.isLocked, item => typeof item === 'boolean')
+    && Object.values(checklistCheckFields).every(key => optional(value[key], uniqueIds))
     && ['customHabits', 'studyTargets', 'homeTasks', 'studySessions']
       .every(key => optional(value[key], list => arrayOf(list, object)))
 }
@@ -80,6 +88,7 @@ function validateData(data, legacy) {
     else if (key === 'episodeTrackerSections') valid = arrayOf(value, trackerSection)
       && new Set(value.map(section => section.id)).size === value.length
     else if (key === 'quotes' || key === 'fixedHabitsList') valid = arrayOf(value, string)
+    else if (key === 'fixedChecklistPlans') valid = validChecklistPlans(value)
     else if (key === 'rememberItems') valid = arrayOf(value, item =>
       object(item) && string(item.id) && item.id.trim() && string(item.text) && item.text.trim())
       && new Set(value.map(item => item.id)).size === value.length

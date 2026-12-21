@@ -19,6 +19,7 @@ import { needsStorageSetup, StorageSetup } from '../components/LibraryStorageSet
 import ModalDialog from '../components/ModalDialog.jsx'
 import storage from '../utils/fileStorage.js'
 import { getToday, calculateStreak, dailyProgress, fixedHabitsForDay } from '../utils/dateUtils.js'
+import { dailyChecklistForDate } from '../utils/dailyChecklist.js'
 import { EVENTS, on } from '../utils/events.js'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
@@ -206,7 +207,8 @@ function Dashboard() {
     const template = data.fixedHabitsList ?? fixedHabits
     const day = data[date]
     const currentHabits = date === getToday() ? fixedHabitsForDay(day?.habits, template, true) : undefined
-    setSelectedDateProgress(dailyProgress(day, currentHabits))
+    const { fixed, custom } = dailyChecklistForDate(data, date, 'studyTargets')
+    setSelectedDateProgress(dailyProgress(day, currentHabits, [...fixed, ...custom]))
     setCurrentStreak(calculateStreak(data, template))
   }
 

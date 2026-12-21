@@ -59,9 +59,8 @@ export function habitStats(habits = {}, customHabits = []) {
 
 export const calculateProgress = (habits, customHabits) => habitStats(habits, customHabits).percentage
 
-export function dailyProgress(day, todayHabits) {
+export function dailyProgress(day, todayHabits, targets = day?.studyTargets ?? []) {
   const { completed, total } = habitStats(todayHabits ?? day?.habits, day?.customHabits)
-  const targets = day?.studyTargets ?? []
   const combinedTotal = total + targets.length
   return combinedTotal ? Math.round((completed + targets.filter(target => target.completed).length) / combinedTotal * 100) : 0
 }

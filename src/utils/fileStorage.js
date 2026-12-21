@@ -1,3 +1,6 @@
+import { checklistCheckFields, dailyChecklistForDate, reviseChecklistPlan } from './dailyChecklist.js'
+import { getToday } from './dateUtils.js'
+
 // Using IndexedDB for better storage capacity and persistence
 // Falls back to localStorage if IndexedDB is not available
 
@@ -303,6 +306,24 @@ const getHomeTasks = async (date) => {
 
 const saveHomeTasks = (date, tasks) => saveDayFields(date, { homeTasks: tasks })
 
+const getDailyChecklist = async (date, kind) => dailyChecklistForDate(await getAll(), date, kind)
+
+const updateDailyChecklist = (date, kind, change, revisePlan = false) => withWriteLock(async () => {
+  const data = await getAll()
+  const next = change(dailyChecklistForDate(data, date, kind))
+  if (revisePlan) {
+    if (date !== getToday()) throw new Error('Open today to change repeating items.')
+    data.fixedChecklistPlans = reviseChecklistPlan(data.fixedChecklistPlans, kind, date, next.fixed)
+  }
+  data[date] = {
+    ...dayRecord(data, date),
+    [kind]: next.custom,
+    [checklistCheckFields[kind]]: next.fixed.filter(item => item.completed).map(item => item.id)
+  }
+  if (await writeAll(data) !== true) throw new Error('Could not save the change. Try again.')
+  return dailyChecklistForDate(data, date, kind)
+})
+
 // Study Sessions - returns array of study sessions for a specific date
 const getStudySessions = async (date) => {
   const data = await getAll()
@@ -472,6 +493,8 @@ export const storage = {
   // Home Tasks
   getHomeTasks,
   saveHomeTasks,
+  getDailyChecklist,
+  updateDailyChecklist,
 
   // Study Sessions
   getStudySessions,
